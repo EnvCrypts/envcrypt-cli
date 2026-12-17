@@ -18,39 +18,15 @@ Examples:
 	SilenceUsage: true,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var fields []tui.FormField
-		var prefills []string
+		fields := []tui.FormField{{Label: "Email", Required: true, Validate: tui.ValidateEmail}}
+		fields = append(fields, tui.PasswordFields("Password")...)
+		fields = append(fields, backendField())
 
-		if email == "" {
-			fields = []tui.FormField{
-				{Label: "Email", Required: true, Validate: tui.ValidateEmail},
-				{Label: "Password", Secret: true, Required: true},
-				{Label: "Custom Backend URL (leave blank for default)", Required: false, Validate: tui.ValidateBackendURL},
-			}
-			prefills = []string{"", "", ""}
-		} else {
-			fields = []tui.FormField{
-				{Label: "Password", Secret: true, Required: true},
-				{Label: "Custom Backend URL (leave blank for default)", Required: false, Validate: tui.ValidateBackendURL},
-			}
-			prefills = []string{"", ""}
-		}
-
-		vals, err := tui.RunForm(fields, prefills)
+		vals, err := tui.RunForm(fields, []string{email})
 		if err != nil {
 			return handlePromptError(err, "registration requires interactive input", "Run in an interactive terminal to enter account details")
 		}
-
-		var collectedEmail, password, backendURL string
-		if email == "" {
-			collectedEmail = vals[0]
-			password = vals[1]
-			backendURL = vals[2]
-		} else {
-			collectedEmail = email
-			password = vals[0]
-			backendURL = vals[1]
-		}
+		collectedEmail, password, backendURL := vals[0], vals[1], vals[3]
 
 		if err := applyBackendURL(backendURL); err != nil {
 			return err
@@ -62,15 +38,17 @@ Examples:
 			keypair, regErr = Application.Register(cmd.Context(), collectedEmail, password)
 			return regErr
 		})
-		if err != nil {
+		if keypair == nil {
 			return tui.Error("Registration failed", err)
 		}
 
-		tui.Success("Registration successful!")
-		tui.Info("\nIMPORTANT: Store your recovery key safely. It is the only way to recover your account if you forget your password:")
-		tui.Success(keypair.RecoveryKey)
-		tui.Info("This key will never be shown again.\n")
-		tui.Info("Next: run 'envcrypt login' to start using your secrets.")
+		tui.PrintRecoveryKey(keypair.RecoveryKey)
+		if err != nil {
+			return tui.Error("your account was created, but this device could not be set up", err, "Run 'envcrypt login' to try again")
+		}
+
+		tui.Success("Registration successful, you are logged in as " + collectedEmail)
+		tui.Info("Next: run 'envcrypt create' to make your first project.")
 		return nil
 	},
 }

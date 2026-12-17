@@ -10,8 +10,51 @@ import (
 	"io"
 
 	"github.com/envcrypts/envcrypt-cli/internal/config"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/hkdf"
 )
+
+const (
+	prkWrapInfo         = "envcrypt-prk-wrap"
+	recoverySessionInfo = "envcrypt-recovery-session"
+)
+
+func seal(key, data []byte) ([]byte, []byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, nil, err
+	}
+
+	return gcm.Seal(nil, nonce, data, nil), nonce, nil
+}
+
+func open(key, encryptedData, nonce []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(nonce) != gcm.NonceSize() {
+		return nil, errors.New("invalid nonce length")
+	}
+
+	return gcm.Open(nil, nonce, encryptedData, nil)
+}
 
 type EphemeralKeyPair struct {
 	PrivateKey []byte // 32 bytes (destroy after use)
@@ -60,12 +103,12 @@ func X25519SharedSecret(
 	return priv.ECDH(pub)
 }
 
-func DeriveWrapKey(sharedSecret []byte) ([]byte, error) {
+func DeriveWrapKey(sharedSecret []byte, info string) ([]byte, error) {
 	h := hkdf.New(
 		sha256.New,
 		sharedSecret,
 		nil,
-		[]byte("envcrypt-prk-wrap"),
+		[]byte(info),
 	)
 
 	key := make([]byte, 32)
@@ -111,28 +154,16 @@ func WrapPRKForUser(
 	}
 
 	// 3. Derive symmetric wrap key via HKDF
-	wrapKey, err := DeriveWrapKey(sharedSecret)
+	wrapKey, err := DeriveWrapKey(sharedSecret, prkWrapInfo)
 	if err != nil {
 		return nil, err
 	}
 
 	// 4. Encrypt PMK using AES-256-GCM
-	block, err := aes.NewCipher(wrapKey)
+	wrappedPMK, nonce, err := seal(wrapKey, prk)
 	if err != nil {
 		return nil, err
 	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-
-	wrappedPMK := gcm.Seal(nil, nonce, prk, nil)
 
 	return &WrappedKey{
 		WrappedPRK:       wrappedPMK,
@@ -144,6 +175,26 @@ func WrapPRKForUser(
 func UnwrapPRK(
 	wrapped *WrappedKey,
 	userPrivateKey []byte,
+) ([]byte, error) {
+	return unwrapKey(wrapped, userPrivateKey, prkWrapInfo)
+}
+
+func UnwrapRecoverySession(
+	wrapped *WrappedKey,
+	userPrivateKey []byte,
+) (uuid.UUID, error) {
+	session, err := unwrapKey(wrapped, userPrivateKey, recoverySessionInfo)
+	if err != nil {
+		return uuid.Nil, err
+	}
+
+	return uuid.FromBytes(session)
+}
+
+func unwrapKey(
+	wrapped *WrappedKey,
+	userPrivateKey []byte,
+	info string,
 ) ([]byte, error) {
 
 	if len(userPrivateKey) != 32 {
@@ -160,63 +211,21 @@ func UnwrapPRK(
 	}
 
 	// 2. Derive wrap key
-	wrapKey, err := DeriveWrapKey(sharedSecret)
+	wrapKey, err := DeriveWrapKey(sharedSecret, info)
 	if err != nil {
 		return nil, err
 	}
 
 	// 3. Decrypt PMK
-	block, err := aes.NewCipher(wrapKey)
-	if err != nil {
-		return nil, err
-	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	prk, err := gcm.Open(
-		nil,
-		wrapped.WrapNonce,
-		wrapped.WrappedPRK,
-		nil,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return prk, nil
+	return open(wrapKey, wrapped.WrappedPRK, wrapped.WrapNonce)
 }
 
 func EncryptENV(prk []byte, data []byte) ([]byte, []byte, error) {
-	block, err := aes.NewCipher(prk)
-	if err != nil {
-		return nil, nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	nonce := make([]byte, gcm.NonceSize())
-	rand.Read(nonce)
-
-	return gcm.Seal(nil, nonce, data, nil), nonce, nil
+	return seal(prk, data)
 }
 
 func DecryptENV(prk []byte, encryptedData []byte, nonce []byte) ([]byte, error) {
-
-	block, err := aes.NewCipher(prk)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	return gcm.Open(nil, nonce, encryptedData, nil)
+	return open(prk, encryptedData, nonce)
 }
 
 func zero(b []byte) {
@@ -234,35 +243,11 @@ func GenerateDEK() ([]byte, error) {
 }
 
 func WrapDEK(prk []byte, dek []byte) ([]byte, []byte, error) {
-	block, err := aes.NewCipher(prk)
-	if err != nil {
-		return nil, nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, nil, err
-	}
-
-	wrappedDEK := gcm.Seal(nil, nonce, dek, nil)
-	return wrappedDEK, nonce, nil
+	return seal(prk, dek)
 }
 
 func UnwrapDEK(prk []byte, wrappedDEK []byte, dekNonce []byte) ([]byte, error) {
-	block, err := aes.NewCipher(prk)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	return gcm.Open(nil, dekNonce, wrappedDEK, nil)
+	return open(prk, wrappedDEK, dekNonce)
 }
 
 func RewrapDEKs(oldPRK []byte, newPRK []byte, wrappedDEKs []config.WrappedDEK) ([]config.NewWrappedDEK, error) {

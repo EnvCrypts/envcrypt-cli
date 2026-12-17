@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"fmt"
+
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -18,7 +20,7 @@ Examples:
 			tui.JSONData(map[string]string{"version": Version})
 			return
 		}
-		tui.Info("envcrypt version " + Version)
+		fmt.Println("envcrypt version " + Version)
 	},
 }
 

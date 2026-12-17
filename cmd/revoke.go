@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
@@ -35,18 +34,11 @@ Examples:
 
 		// Pick project from list if not provided
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project to revoke access on", true)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			projectName, err = tui.RunPicker("Select a project to revoke access on", names)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or pass [project]")
-			}
+			projectName = picked
 		}
 
 		// Prompt for email if not provided
@@ -64,20 +56,23 @@ Examples:
 			return tui.Error("email is required", nil)
 		}
 
-		ok := tui.ConfirmDangerousAction(
+		if err := tui.ConfirmDangerousAction(
 			fmt.Sprintf("Revoke access for %s on project %q?", revokeEmail, projectName),
 			revokeEmail,
 			revokeForce,
-		)
-		if !ok {
-			return tui.Cancelled()
+		); err != nil {
+			return err
 		}
 
-		if err := Application.RevokeAccess(cmd.Context(), projectName, revokeEmail); err != nil {
+		err := tui.RunActionWithSpinner(fmt.Sprintf("Revoking %s from %q...", revokeEmail, projectName), func() error {
+			return Application.RevokeAccess(cmd.Context(), projectName, revokeEmail)
+		})
+		if err != nil {
 			return tui.Error("failed to revoke access", err)
 		}
 
 		tui.Success("Revoked access for " + revokeEmail + " on project " + projectName)
+		tui.Info("Next: run 'envcrypt rotate " + projectName + "' so the old key can't open new secrets.")
 		return nil
 	},
 }

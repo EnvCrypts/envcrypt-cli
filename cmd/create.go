@@ -44,8 +44,8 @@ Examples:
 			projectName = vals[0]
 		}
 
-		if projectName == "" {
-			return tui.Error("project name is required", nil)
+		if err := tui.ValidateProjectName(projectName); err != nil {
+			return tui.Error("invalid project name", err)
 		}
 
 		err := tui.RunActionWithSpinner(fmt.Sprintf("Creating project %q...", projectName), func() error {

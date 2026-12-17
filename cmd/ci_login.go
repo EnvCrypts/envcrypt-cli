@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -63,7 +64,7 @@ Examples:
 
 		privateKey, err := base64.StdEncoding.DecodeString(privateKeyB64)
 		if err != nil {
-			return tui.Error("failed to decode service role private key", err)
+			return tui.Error("failed to decode service role private key", err, "Check that ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY holds the key exactly as it was printed")
 		}
 
 		wrappedKey := &cryptoutils.WrappedKey{
@@ -74,16 +75,12 @@ Examples:
 
 		prk, err := cryptoutils.UnwrapPRK(wrappedKey, privateKey)
 		if err != nil {
-			return tui.Error("failed to unwrap project key", err)
+			return tui.Error("failed to unwrap project key", nil, "Check that ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY belongs to this service role")
 		}
 
-		envMap, err := Application.PullEnvForCI(cmd.Context(), *projectID, ciEnv, prk)
+		envMap, err := Application.PullEnvForCI(cmd.Context(), *projectID, *sessionID, ciEnv, prk)
 		if err != nil {
 			return tui.Error("failed to pull environment variables", err)
-		}
-
-		if len(envMap) == 0 {
-			tui.Info(fmt.Sprintf("No environment variables found for %s. Creating empty .env file.", ciEnv))
 		}
 
 		tui.PrintEnvSummary(envMap)
@@ -101,18 +98,24 @@ Examples:
 
 		if githubEnv := os.Getenv("GITHUB_ENV"); githubEnv != "" {
 			f, err := os.OpenFile(githubEnv, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-			if err == nil {
-				defer f.Close()
-				for k, v := range envMap {
-					if strings.Contains(v, "\n") {
-						delimiter := "EOF"
-						fmt.Fprintf(f, "%s<<%s\n%s\n%s\n", k, delimiter, v, delimiter)
-					} else {
-						fmt.Fprintf(f, "%s=%s\n", k, v)
-					}
-				}
-				tui.Success("Injected secrets into GITHUB_ENV")
+			if err != nil {
+				return tui.Error("failed to open GITHUB_ENV", err)
 			}
+			defer f.Close()
+
+			var entries strings.Builder
+			escape := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
+			for k, v := range envMap {
+				if strings.TrimSpace(v) != "" {
+					fmt.Fprintln(os.Stderr, "::add-mask::"+escape.Replace(v))
+				}
+				delimiter := rand.Text()
+				fmt.Fprintf(&entries, "%s<<%s\n%s\n%s\n", k, delimiter, v, delimiter)
+			}
+			if _, err := f.WriteString(entries.String()); err != nil {
+				return tui.Error("failed to write GITHUB_ENV", err)
+			}
+			tui.Success("Injected secrets into GITHUB_ENV")
 		}
 
 		return nil

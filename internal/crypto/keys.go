@@ -1,8 +1,6 @@
 package cryptoutils
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/hex"
@@ -31,26 +29,11 @@ func EncryptPrivateKey(privateKey *ecdh.PrivateKey, password string, argonParams
 		argonParams.KeyLength,
 	)
 
-	// Create AES block cipher
-	block, err := aes.NewCipher(encryptionKey)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create GCM instance
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create AES nonce
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err = rand.Read(nonce); err != nil {
-		return nil, err
-	}
-
 	// AES_GCM encryption for the private key
-	encryptedPrivateKey := gcm.Seal(nil, nonce, privateKey.Bytes(), nil)
+	encryptedPrivateKey, nonce, err := seal(encryptionKey, privateKey.Bytes())
+	if err != nil {
+		return nil, err
+	}
 
 	return &config.EncryptedPrivateKey{
 		EncryptedUserPrivateKey: encryptedPrivateKey,
@@ -75,24 +58,11 @@ func DecryptPrivateKey(
 		argonParams.KeyLength,
 	)
 
-	// Create AES block cipher
-	block, err := aes.NewCipher(encryptionKey)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create GCM instance
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-
-	// 4. Decrypt (Open = authenticated decrypt)
-	plaintextPrivateKey, err := gcm.Open(
-		nil,
-		encryptedPrivateKey.PrivateKeyNonce,
+	// Decrypt (Open = authenticated decrypt)
+	plaintextPrivateKey, err := open(
+		encryptionKey,
 		encryptedPrivateKey.EncryptedUserPrivateKey,
-		nil,
+		encryptedPrivateKey.PrivateKeyNonce,
 	)
 	if err != nil {
 		return nil, err

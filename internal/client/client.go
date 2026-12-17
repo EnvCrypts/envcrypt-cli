@@ -16,6 +16,8 @@ import (
 	"github.com/spf13/viper"
 )
 
+var UserAgent = "envcrypt-cli"
+
 type Client struct {
 	baseUrl string
 	http    *http.Client
@@ -107,6 +109,7 @@ func (c *Client) doOnce(
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", UserAgent)
 
 	if protected {
 		token := viper.GetString("user.access_token")
@@ -122,6 +125,9 @@ func (c *Client) doOnce(
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(resp.Body)
 		errResp := decodeErrorResponse(body)
+		if msg := errResp.Error.Message; msg == "" || strings.HasPrefix(msg, "<") {
+			errResp.Error.Message = http.StatusText(resp.StatusCode)
+		}
 
 		return &HTTPError{
 			Status:  resp.StatusCode,
@@ -129,11 +135,15 @@ func (c *Client) doOnce(
 			Message: errResp.Error.Message,
 			Hint:    errResp.Error.Hint,
 			Fields:  errResp.Error.Fields,
+
+			RequestID: resp.Header.Get("X-Request-Id"),
 		}
 	}
 
 	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return fmt.Errorf("%s did not answer like an EnvCrypt server: %w", c.baseUrl, err)
+		}
 	}
 
 	return nil
@@ -141,14 +151,19 @@ func (c *Client) doOnce(
 
 func (c *Client) Refresh(ctx context.Context) error {
 
-	userID := viper.GetString("user.id")
-	uid, err := uuid.Parse(userID)
+	uid, err := uuid.Parse(viper.GetString("user.id"))
 	if err != nil {
-		return err
+		return ErrNotLoggedIn
+	}
+
+	refreshToken, err := uuid.Parse(viper.GetString("user.refresh_token"))
+	if err != nil {
+		return ErrNotLoggedIn
 	}
 
 	req := config.RefreshRequestBody{
-		UserID: uid,
+		UserID:       uid,
+		RefreshToken: refreshToken,
 	}
 
 	var resp config.RefreshResponseBody
@@ -158,17 +173,7 @@ func (c *Client) Refresh(ctx context.Context) error {
 		return err
 	}
 
-	err = cryptoutils.SaveRefreshToken(resp.Session.RefreshToken.String())
-	if err != nil {
-		return err
-	}
-
-	err = cryptoutils.SaveAccessToken(resp.Session.AccessToken.String())
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return cryptoutils.SaveSession(resp.Session)
 }
 
 type HTTPError struct {
@@ -177,7 +182,11 @@ type HTTPError struct {
 	Message string
 	Hint    string
 	Fields  map[string]string
+
+	RequestID string
 }
+
+var ErrNotLoggedIn = &HTTPError{Status: http.StatusUnauthorized, Code: "SESSION_MISSING", Message: "You are not logged in"}
 
 func (e *HTTPError) Error() string {
 	if e == nil {
@@ -205,10 +214,6 @@ func decodeErrorResponse(body []byte) ErrorResponse {
 		return errResp
 	}
 
-	msg := strings.TrimSpace(string(body))
-	if msg == "" {
-		msg = http.StatusText(http.StatusInternalServerError)
-	}
-	errResp.Error.Message = msg
+	errResp.Error.Message = strings.TrimSpace(string(body))
 	return errResp
 }

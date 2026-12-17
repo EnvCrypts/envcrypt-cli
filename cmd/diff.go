@@ -1,11 +1,6 @@
 package cmd
 
 import (
-	"context"
-	"fmt"
-	"sort"
-	"strconv"
-
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 	"github.com/spf13/cobra"
@@ -23,6 +18,7 @@ var diffCmd = &cobra.Command{
 	Long: `Compare two versions of an environment configuration.
 
 If version numbers are not provided, an interactive prompt will allow you to select the versions to compare.
+If only one is provided, it is compared with the current version.
 
 Use --show-secrets to reveal the actual values in the diff output.
 
@@ -30,24 +26,18 @@ Examples:
   envcrypt diff 1 3 --project my-project --env prod
   envcrypt diff --project my-project --env dev --show-secrets
   envcrypt diff`,
+	Args: cobra.MaximumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		projectName := diffProject
 		envName := diffEnv
 
 		// Pick project from list if not provided
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project", false)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			projectName, err = tui.RunPicker("Select a project", names)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or pass [project]")
-			}
+			projectName = picked
 		}
 
 		// Pick env if not provided via flag
@@ -59,83 +49,36 @@ Examples:
 			envName = picked
 		}
 
-		// Fetch all versions
-		versions, err := Application.PullAllEnv(cmd.Context(), projectName, envName)
+		versions, err := loadVersions(cmd, projectName, envName)
 		if err != nil {
-			return tui.Error("failed to fetch environment versions", err)
-		}
-		if len(versions) == 0 {
-			return tui.Error("no versions found for this environment", nil)
+			return err
 		}
 
-		sort.Slice(versions, func(i, j int) bool {
-			return versions[i].Version > versions[j].Version
-		})
+		current := versions[0].Version
+		oldVer, newVer := 0, int(current)
 
-		var oldVer, newVer int
-
-		if len(args) == 2 {
-			v1, err := strconv.Atoi(args[0])
-			if err != nil {
-				return tui.Error("invalid old version number", err)
+		if len(args) > 0 {
+			oldVer, err = parseVersion(args[0])
+			if err == nil && len(args) == 2 {
+				newVer, err = parseVersion(args[1])
 			}
-			v2, err := strconv.Atoi(args[1])
-			if err != nil {
-				return tui.Error("invalid new version number", err)
-			}
-			oldVer, newVer = v1, v2
 		} else {
-			// Build version labels for picker
-			labels := make([]string, len(versions))
-			for i, v := range versions {
-				label := fmt.Sprintf("v%d", v.Version)
-				if i == 0 {
-					label += "  (Current)"
-				}
-				labels[i] = label
-			}
-
-			if !tui.IsInteractive() {
-				return tui.Error("version selection is required in non-interactive mode", nil, "Provide old and new versions as arguments")
-			}
-			oldLabel, err := tui.RunPicker("Base version (old)", labels)
-			if err != nil {
-				return handlePromptError(err, "version selection is required in non-interactive mode", "Provide old and new versions as arguments")
-			}
-			newLabel, err := tui.RunPicker("Target version (new)", labels)
-			if err != nil {
-				return handlePromptError(err, "version selection is required in non-interactive mode", "Provide old and new versions as arguments")
-			}
-
-			// Map label back to version number
-			for i, v := range versions {
-				if labels[i] == oldLabel {
-					oldVer = int(v.Version)
-				}
-				if labels[i] == newLabel {
-					newVer = int(v.Version)
-				}
+			oldVer, err = pickVersion("Base version (old)", versions, current)
+			if err == nil {
+				newVer, err = pickVersion("Target version (new)", versions, current)
 			}
 		}
-
-		var oldMap, newMap map[string]string
-		foundOld, foundNew := false, false
-		for _, v := range versions {
-			if int(v.Version) == oldVer {
-				oldMap = v.Env
-				foundOld = true
-			}
-			if int(v.Version) == newVer {
-				newMap = v.Env
-				foundNew = true
-			}
+		if err != nil {
+			return err
 		}
 
-		if !foundOld {
-			return tui.Error(fmt.Sprintf("version %d not found", oldVer), nil)
+		oldMap, err := findVersion(versions, oldVer)
+		if err != nil {
+			return err
 		}
-		if !foundNew {
-			return tui.Error(fmt.Sprintf("version %d not found", newVer), nil)
+		newMap, err := findVersion(versions, newVer)
+		if err != nil {
+			return err
 		}
 
 		diff := cryptoutils.DiffEnvVersions(oldMap, newMap)

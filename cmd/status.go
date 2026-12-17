@@ -22,14 +22,25 @@ Examples:
 	RunE: func(cmd *cobra.Command, args []string) error {
 		email := viper.GetString("user.email")
 		userID := viper.GetString("user.id")
-		serverURL := viper.GetString("api.base_url")
+		serverURL := Application.BaseURL()
+
+		var sessionErr error
+		if email != "" {
+			sessionErr = tui.RunActionWithSpinner("Checking session...", func() error {
+				_, err := Application.ListProjects(cmd.Context())
+				return err
+			})
+		}
 
 		if tui.Mode() == tui.ModeJSON {
 			status := map[string]any{
-				"authenticated": email != "",
+				"authenticated": email != "" && sessionErr == nil,
 				"email":         email,
 				"user_id":       userID,
 				"server_url":    serverURL,
+			}
+			if sessionErr != nil {
+				status["error"] = sessionErr.Error()
 			}
 			tui.JSONData(status)
 			return nil
@@ -40,8 +51,12 @@ Examples:
 		if email == "" {
 			tui.Warn("Authentication: Not logged in")
 			tui.Info("Action: Run 'envcrypt login' to authenticate")
+			tui.Info("Server: " + serverURL)
 		} else {
 			header := tui.StyleSuccess.Bold(true).Render(" SESSION ACTIVE ")
+			if sessionErr != nil {
+				header = tui.StyleError.Bold(true).Render(" SESSION NOT VERIFIED ")
+			}
 			content := fmt.Sprintf(
 				"%s %s\n%s %s\n%s %s",
 				tui.StyleMuted.Render("User:  "), email,
@@ -52,6 +67,9 @@ Examples:
 		}
 
 		tui.Spacer()
+		if sessionErr != nil {
+			return tui.Error("session check failed", sessionErr)
+		}
 		return nil
 	},
 }

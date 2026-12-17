@@ -3,25 +3,17 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/envcrypts/envcrypt-cli/internal/config"
-	"github.com/google/uuid"
-	"github.com/spf13/viper"
 )
 
 func (a *App) ExportSnapshot(ctx context.Context, projectName, filename string) (string, error) {
-	userIDStr := viper.GetString("user.id")
-	if userIDStr == "" {
-		return "", errors.New("user not authenticated")
-	}
-
-	userID, err := uuid.Parse(userIDStr)
+	_, userID, err := currentUser()
 	if err != nil {
-		return "", fmt.Errorf("invalid user ID: %w", err)
+		return "", err
 	}
 
 	req := config.SnapshotExportRequest{
@@ -65,14 +57,9 @@ func (a *App) ImportSnapshot(ctx context.Context, newProjectName, filename strin
 		return "", fmt.Errorf("failed to parse snapshot file: %w", err)
 	}
 
-	userIDStr := viper.GetString("user.id")
-	if userIDStr == "" {
-		return "", errors.New("user not authenticated")
-	}
-
-	userID, err := uuid.Parse(userIDStr)
+	_, userID, err := currentUser()
 	if err != nil {
-		return "", fmt.Errorf("invalid user ID: %w", err)
+		return "", err
 	}
 
 	req := config.SnapshotImportRequest{

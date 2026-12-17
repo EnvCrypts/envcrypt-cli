@@ -1,92 +1,41 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
-type confirmModel struct {
-	prompt   string
-	expected string
-	input    string
-	done     bool
-	abort    bool
-}
-
-func (m confirmModel) Init() tea.Cmd { return nil }
-
-func (m confirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		switch msg.Type {
-		case tea.KeyCtrlC, tea.KeyEsc:
-			m.abort = true
-			return m, tea.Quit
-		case tea.KeyEnter:
-			if m.input == m.expected {
-				m.done = true
-			} else {
-				m.abort = true
-			}
-			return m, tea.Quit
-		case tea.KeyBackspace, tea.KeyDelete:
-			if len(m.input) > 0 {
-				m.input = m.input[:len(m.input)-1]
-			}
-		default:
-			m.input += msg.String()
+func confirmField(expected string) FormField {
+	label := fmt.Sprintf(`Type "%s" to confirm:`, expected)
+	if expected == "yes" {
+		label = `Type "yes" or "y" to confirm:`
+	}
+	return FormField{Label: label, Required: true, Validate: func(s string) error {
+		if s == expected || expected == "yes" && (strings.EqualFold(s, "yes") || strings.EqualFold(s, "y")) {
+			return nil
 		}
-	}
-	return m, nil
-}
-
-func (m confirmModel) View() string {
-	if m.done || m.abort {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("\n  %s %s\n\n", IconWarn, StyleWarn.Render(m.prompt)))
-	b.WriteString(fmt.Sprintf("  %s\n", StyleMuted.Render(fmt.Sprintf(`Type "%s" to confirm:`, m.expected))))
-	b.WriteString(fmt.Sprintf("  %s%s\n", StylePrimary.Render("> "), m.input))
-	b.WriteString(fmt.Sprintf("\n  %s\n", StyleMuted.Render(FormNavHint)))
-	return b.String()
+		return fmt.Errorf("that does not match, try again or press esc to cancel")
+	}}
 }
 
 // ConfirmDangerousAction prompts the user for confirmation.
 // If force is true, the confirmation is skipped.
-func ConfirmDangerousAction(prompt, expected string, force ...bool) bool {
+func ConfirmDangerousAction(prompt, expected string, force ...bool) error {
 	if len(force) > 0 && force[0] {
-		return true
+		return nil
 	}
 	if !IsInteractive() {
-		Warn(fmt.Sprintf("Non-interactive: confirmation required for %q (use --force to override)", prompt))
-		return false
+		hint := ""
+		if len(force) > 0 {
+			hint = "Use --force to skip the prompt"
+		}
+		return Error("confirmation required in non-interactive mode", nil, hint)
 	}
-	p := tea.NewProgram(confirmModel{prompt: prompt, expected: expected})
-	result, err := p.Run()
-	if err != nil {
-		return false
+	printLine(IconWarn, StyleWarn.Render(prompt))
+	_, err := RunForm([]FormField{confirmField(expected)}, nil)
+	if errors.Is(err, ErrCancelled) {
+		return Cancelled()
 	}
-	final, ok := result.(confirmModel)
-	return ok && final.done
-}
-
-func ConfirmOverwrite(path string) bool {
-	if !IsInteractive() {
-		return false
-	}
-	return ConfirmDangerousAction(fmt.Sprintf("Overwrite %q?", path), "yes")
-}
-
-func PromptWithDefault(label, defaultVal string) string {
-	if !IsInteractive() {
-		return defaultVal
-	}
-	vals, err := RunForm([]FormField{{Label: label}}, []string{defaultVal})
-	if err != nil || len(vals) == 0 || vals[0] == "" {
-		return defaultVal
-	}
-	return vals[0]
+	return err
 }

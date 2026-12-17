@@ -9,6 +9,7 @@ var serviceRoleCmd = &cobra.Command{
 	Use:   "service-role",
 	Short: "Manage service roles (admin only)",
 	Long:  "Manage service roles for automated access to projects.",
+	Args:  cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
 		cmd.Help()
 	},

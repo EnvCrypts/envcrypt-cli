@@ -2,11 +2,11 @@ package cryptoutils
 
 import (
 	"encoding/base64"
-	"os"
-	"path/filepath"
+	"errors"
+	"fmt"
 
+	"github.com/envcrypts/envcrypt-cli/internal/config"
 	"github.com/google/uuid"
-	"github.com/spf13/viper"
 	"github.com/zalando/go-keyring"
 )
 
@@ -14,7 +14,7 @@ func SavePrivateKey(user string, secret []byte) error {
 	encoded := base64.StdEncoding.EncodeToString(secret)
 	err := keyring.Set("envcrypt", user, encoded)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not save your private key in the system keyring: %w", err)
 	}
 
 	return nil
@@ -23,7 +23,7 @@ func SavePrivateKey(user string, secret []byte) error {
 func LoadPrivateKey(user string) ([]byte, error) {
 	secret, err := keyring.Get("envcrypt", user)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not read your private key from the system keyring: %w", err)
 	}
 
 	decoded, err := base64.StdEncoding.DecodeString(secret)
@@ -35,90 +35,35 @@ func LoadPrivateKey(user string) ([]byte, error) {
 }
 
 func DeletePrivateKey(user string) error {
-	_ = keyring.Delete("envcrypt", user)
-	return nil
-}
-
-func SaveUserEmail(email string) error {
-	viper.Set("user.email", email)
-
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return err
+	err := keyring.Delete("envcrypt", user)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return nil
 	}
 
-	appDir := filepath.Join(dir, "envcrypt")
-	path := filepath.Join(appDir, "config.yaml")
-
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return viper.WriteConfigAs(path)
-	}
-
-	return viper.WriteConfig()
+	return err
 }
 
-func RemoveUserEmail() error {
-	viper.Set("user.email", "")
-	return viper.WriteConfig()
+func SaveUser(email string, id uuid.UUID, session config.SessionBody) error {
+	return config.Save(map[string]string{
+		"user.email":         email,
+		"user.id":            id.String(),
+		"user.access_token":  session.AccessToken.String(),
+		"user.refresh_token": session.RefreshToken.String(),
+	})
 }
 
-func SaveUserId(id uuid.UUID) error {
-	viper.Set("user.id", id.String())
-
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return err
-	}
-
-	appDir := filepath.Join(dir, "envcrypt")
-	path := filepath.Join(appDir, "config.yaml")
-
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return viper.WriteConfigAs(path)
-	}
-
-	return viper.WriteConfig()
+func SaveSession(session config.SessionBody) error {
+	return config.Save(map[string]string{
+		"user.access_token":  session.AccessToken.String(),
+		"user.refresh_token": session.RefreshToken.String(),
+	})
 }
 
-func SaveRefreshToken(refreshToken string) error {
-	viper.Set("user.refresh_token", refreshToken)
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return err
-	}
-	appDir := filepath.Join(dir, "envcrypt")
-	path := filepath.Join(appDir, "config.yaml")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return viper.WriteConfigAs(path)
-	}
-	return viper.WriteConfig()
-}
-
-func RemoveUserId() error {
-	viper.Set("user.id", "")
-	return viper.WriteConfig()
-}
-
-func SaveAccessToken(accessToken string) error {
-	viper.Set("user.access_token", accessToken)
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return err
-	}
-	appDir := filepath.Join(dir, "envcrypt")
-	path := filepath.Join(appDir, "config.yaml")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return viper.WriteConfigAs(path)
-	}
-	return viper.WriteConfig()
-}
-
-func RemoveAccessToken() error {
-	viper.Set("user.access_token", "")
-	return viper.WriteConfig()
-}
-
-func RemoveRefreshToken() error {
-	viper.Set("user.refresh_token", "")
-	return viper.WriteConfig()
+func RemoveUser() error {
+	return config.Save(map[string]string{
+		"user.email":         "",
+		"user.id":            "",
+		"user.access_token":  "",
+		"user.refresh_token": "",
+	})
 }

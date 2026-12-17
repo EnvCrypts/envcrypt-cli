@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"path"
 
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
@@ -39,24 +37,11 @@ Examples:
 
 		// Pick project from list if not provided
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project to pull from", false)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			defaultProject := ""
-			repo, errGit := getRepoFromGit()
-			if errGit == nil && repo != "" {
-				defaultProject = path.Base(repo)
-			}
-
-			projectName, err = tui.RunPickerWithDefault("Select a project to pull from", names, defaultProject)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or pass [project]")
-			}
+			projectName = picked
 		}
 
 		// Pick env if not provided via flag
@@ -81,8 +66,8 @@ Examples:
 			if !tui.IsInteractive() {
 				return tui.Error("env file already exists", nil, "Use --yes to overwrite")
 			}
-			if !tui.ConfirmOverwrite(envPath) {
-				return tui.Cancelled()
+			if err := tui.ConfirmDangerousAction(fmt.Sprintf("Overwrite %q?", envPath), "yes"); err != nil {
+				return err
 			}
 		}
 
@@ -99,10 +84,6 @@ Examples:
 			return tui.Error("failed to pull environment variables", err)
 		}
 
-		if len(envMap) == 0 {
-			tui.Info(fmt.Sprintf("No environment variables found for %s. Creating empty .env file.", envName))
-		}
-
 		tui.PrintEnvSummary(envMap)
 
 		envBytes, err := cryptoutils.EncodeEnv(envMap)
@@ -117,6 +98,7 @@ Examples:
 		}
 
 		tui.Success(fmt.Sprintf("Pulled %s/%s → %s", projectName, envName, envPath))
+		warnIfNotIgnored(envPath)
 		tui.Info("Next: run 'envcrypt run ...' to inject secrets at runtime.")
 		return nil
 	},

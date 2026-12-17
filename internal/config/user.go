@@ -55,7 +55,8 @@ type UserKeyResponseBody struct {
 }
 
 type RefreshRequestBody struct {
-	UserID uuid.UUID `json:"user_id"`
+	UserID       uuid.UUID `json:"user_id"`
+	RefreshToken uuid.UUID `json:"refresh_token"`
 }
 type RefreshResponseBody struct {
 	Message string      `json:"message"`
@@ -76,6 +77,10 @@ type RecoveryInitResponse struct {
 	RecoveryPrivateKey []byte `json:"recovery_encrypted_private_key"`
 	RecoverySalt       []byte `json:"recovery_kdf_salt"`
 	RecoveryNonce      []byte `json:"recovery_nonce"`
+
+	WrappedSession     []byte `json:"wrapped_session"`
+	WrapNonce          []byte `json:"wrap_nonce"`
+	EphemeralPublicKey []byte `json:"ephemeral_public_key"`
 }
 type RecoveryCompleteRequest struct {
 	Email                   string `json:"email"`

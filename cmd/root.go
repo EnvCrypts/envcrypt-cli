@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
 	"github.com/envcrypts/envcrypt-cli/internal/app"
+	"github.com/envcrypts/envcrypt-cli/internal/client"
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -25,6 +27,7 @@ var rootCmd = &cobra.Command{
 	Short:         "Zero-trust, end-to-end encrypted environment variable management.",
 	Long:          tui.RenderBanner(),
 	SilenceErrors: true,
+	SilenceUsage:  true,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		tui.InitOutput(globalJSON, globalNoColor, globalQuiet)
 		tui.SetNoTable(globalNoTable)
@@ -35,11 +38,13 @@ var Application *app.App
 
 func Execute(a *app.App) {
 	Application = a
+	client.UserAgent = "envcrypt-cli/" + Version
 	assignGroups()
 	if err := rootCmd.Execute(); err != nil {
 		if errors.Is(err, tui.ErrCancelled) {
 			os.Exit(130)
 		}
+		tui.InitOutput(globalJSON, globalNoColor, globalQuiet)
 		tui.RenderError(err)
 		os.Exit(1)
 	}
@@ -58,7 +63,12 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&globalJSON, "json", false, "Output results as structured JSON")
 	rootCmd.PersistentFlags().BoolVar(&globalNoColor, "no-color", false, "Disable colored output")
 	rootCmd.PersistentFlags().BoolVar(&globalQuiet, "quiet", false, "Suppress non-essential output")
-	rootCmd.PersistentFlags().BoolVar(&globalNoTable, "no-table", false, "Use plain tabular output instead of interactive tables")
+	rootCmd.PersistentFlags().BoolVar(&globalNoTable, "no-table", false, "Print plain columns instead of bordered tables")
+
+	rootCmd.SetHelpCommandGroupID("system")
+	rootCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return tui.Error(err.Error(), nil, fmt.Sprintf("Run '%s --help' to see its flags", cmd.CommandPath()))
+	})
 
 	// Custom Usage Template for a more premium feel
 	rootCmd.SetUsageTemplate(usageTemplate())
@@ -67,13 +77,13 @@ func init() {
 func assignGroups() {
 	for _, c := range rootCmd.Commands() {
 		switch c.Name() {
-		case "pull", "push", "diff", "rollback", "rotate", "run":
+		case "pull", "push", "diff", "rollback", "rotate", "run", "ci":
 			c.GroupID = "workflow"
 		case "create", "delete", "list", "audit":
 			c.GroupID = "mgmt"
 		case "add", "grant", "revoke", "service-role":
 			c.GroupID = "access"
-		case "login", "logout", "whoami", "status", "recover":
+		case "register", "login", "logout", "whoami", "status", "recover":
 			c.GroupID = "session"
 		case "version", "completion", "snapshot":
 			c.GroupID = "system"
@@ -96,8 +106,9 @@ AVAILABLE COMMANDS:{{range $cmds}}{{if .IsAvailableCommand}}
   {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{else}}{{range $group := .Groups}}
 
 {{.Title}}:{{range $cmds}}{{if and (eq .GroupID $group.ID) (.IsAvailableCommand)}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}
-{{if not .AllChildCommandsHaveGroup}}OTHER COMMANDS:{{range $cmds}}{{if and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help"))}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if not .AllChildCommandsHaveGroup}}
+
+OTHER COMMANDS:{{range $cmds}}{{if and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help"))}}
   {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
 
 FLAGS:

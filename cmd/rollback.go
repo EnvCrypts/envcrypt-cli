@@ -1,10 +1,7 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
-	"sort"
-	"strconv"
 
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
@@ -30,24 +27,18 @@ Examples:
   envcrypt rollback 3 --project my-project --env prod
   envcrypt rollback --project my-project --env dev --force
   envcrypt rollback`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		projectName := rollbackProject
 		envName := rollbackEnv
 
 		// Pick project from list if not provided
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project", false)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			projectName, err = tui.RunPicker("Select a project", names)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or pass [project]")
-			}
+			projectName = picked
 		}
 
 		// Pick env if not provided via flag
@@ -59,111 +50,75 @@ Examples:
 			envName = picked
 		}
 
-		// Fetch all versions
-		versions, err := Application.PullAllEnv(cmd.Context(), projectName, envName)
+		versions, err := loadVersions(cmd, projectName, envName)
 		if err != nil {
-			return tui.Error("failed to fetch environment versions", err)
+			return err
 		}
-		if len(versions) == 0 {
-			return tui.Error("no versions found for this environment", nil)
-		}
-
-		sort.Slice(versions, func(i, j int) bool {
-			return versions[i].Version > versions[j].Version
-		})
 
 		currentVersion := versions[0]
-		var targetVersion *int32
+		target := rollbackVer
 
 		// Resolve target version from arg, flag, or picker
 		if len(args) > 0 {
-			v, err := strconv.Atoi(args[0])
-			if err != nil {
-				return tui.Error("invalid version number", err)
-			}
-			v32 := int32(v)
-			targetVersion = &v32
-		} else if rollbackVer != 0 {
-			v32 := int32(rollbackVer)
-			targetVersion = &v32
-		} else {
-			// Build version labels — exclude current
-			labels := make([]string, 0, len(versions)-1)
-			verMap := map[string]int32{}
-			for i, v := range versions {
-				if i == 0 {
-					continue // skip current
-				}
-				label := fmt.Sprintf("v%d", v.Version)
-				labels = append(labels, label)
-				verMap[label] = v.Version
-			}
-
-			if len(labels) == 0 {
+			target, err = parseVersion(args[0])
+		} else if target == 0 {
+			if len(versions) == 1 {
 				return tui.Error("no previous versions to rollback to", nil)
 			}
-
-			if !tui.IsInteractive() {
-				return tui.Error("version selection is required in non-interactive mode", nil, "Provide a target version with --version")
-			}
-			picked, err := tui.RunPicker(
+			target, err = pickVersion(
 				fmt.Sprintf("Rollback %s/%s  (current: v%d)", projectName, envName, currentVersion.Version),
-				labels,
+				versions[1:], currentVersion.Version,
 			)
-			if err != nil {
-				return handlePromptError(err, "version selection is required in non-interactive mode", "Provide a target version with --version")
-			}
-			v32 := verMap[picked]
-			targetVersion = &v32
+		}
+		if err != nil {
+			return err
 		}
 
-		if *targetVersion == currentVersion.Version {
-			tui.Warn(fmt.Sprintf("Environment is already at version %d.", *targetVersion))
+		if target == int(currentVersion.Version) {
+			tui.Warn(fmt.Sprintf("Environment is already at version %d.", target))
 			return nil
 		}
 
-		// Find target env map
-		var targetMap map[string]string
-		foundTarget := false
-		for _, v := range versions {
-			if v.Version == *targetVersion {
-				targetMap = v.Env
-				foundTarget = true
-				break
-			}
-		}
-		if !foundTarget {
-			return tui.Error(fmt.Sprintf("version %d not found", *targetVersion), nil)
+		targetMap, err := findVersion(versions, target)
+		if err != nil {
+			return err
 		}
 
 		// Show diff
 		diff := cryptoutils.DiffEnvVersions(currentVersion.Env, targetMap)
 		tui.Spacer()
-		tui.Info(fmt.Sprintf("Rolling back %s/%s from v%d → v%d", projectName, envName, currentVersion.Version, *targetVersion))
+		tui.Info(fmt.Sprintf("Rolling back %s/%s from v%d → v%d", projectName, envName, currentVersion.Version, target))
+		if currentVersion.Err != nil {
+			tui.Warn("The current version can't be read, so every key below shows up as added")
+		}
 		tui.Spacer()
 		tui.RenderDiff(diff, currentVersion.Env, targetMap, showSecrets)
 
 		// Confirm
-		if !tui.ConfirmDangerousAction(
-			fmt.Sprintf("Rollback %s/%s to v%d?", projectName, envName, *targetVersion),
+		if err := tui.ConfirmDangerousAction(
+			fmt.Sprintf("Rollback %s/%s to v%d?", projectName, envName, target),
 			"rollback",
 			rollbackForce,
-		) {
-			return tui.Cancelled()
+		); err != nil {
+			return err
 		}
 
 		// Execute
+		var newVersion int32
 		err = tui.RunActionWithSpinner(
-			fmt.Sprintf("Rolling back to v%d...", *targetVersion),
+			fmt.Sprintf("Rolling back to v%d...", target),
 			func() error {
-				return Application.RollbackEnv(cmd.Context(), projectName, envName, targetVersion)
+				targetVersion := int32(target)
+				var e error
+				newVersion, e = Application.RollbackEnv(cmd.Context(), projectName, envName, &targetVersion)
+				return e
 			},
 		)
 		if err != nil {
 			return tui.Error("rollback failed", err)
 		}
 
-		tui.Success(fmt.Sprintf("Rolled back %s/%s to v%d", projectName, envName, *targetVersion))
+		tui.Success(fmt.Sprintf("Rolled back %s/%s to v%d%s", projectName, envName, target, versionSuffix(newVersion)))
 		return nil
 	},
 }

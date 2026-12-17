@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -15,7 +16,8 @@ var serviceRoleCreateCmd = &cobra.Command{
 
 Examples:
   envcrypt service-role create \
-    --repo github:acme/billing-backend:ref:refs/heads/main \
+    --repo acme/billing-backend \
+    --branch main \
     --name sp-billing-backend
   envcrypt service-role create`,
 	SilenceUsage: true,
@@ -24,43 +26,27 @@ Examples:
 		repo, _ := cmd.Flags().GetString("repo")
 		branch, _ := cmd.Flags().GetString("branch")
 
-		var principal string
-
-		if repo != "" && branch != "" {
-			principal = buildRepoPrincipal(repo, branch)
-		} else {
-			// Try auto-detect for defaults
+		// Prompt if flags weren't provided
+		if name == "" || repo == "" || branch == "" {
 			_, defRepo, defBranch, _ := DetectGitContext()
 
-			if !tui.IsInteractive() {
-				if repo == "" && defRepo == "" {
-					return tui.Error("repo is required in non-interactive mode", nil, "Use --repo to provide the repository")
-				}
-				if branch == "" && defBranch == "" {
-					return tui.Error("branch is required in non-interactive mode", nil, "Use --branch to provide the branch")
-				}
+			vals, err := tui.RunForm([]tui.FormField{
+				{Label: "Service Role Name", Placeholder: "backend-deploy", Required: true},
+				{Label: "Repository", Placeholder: "acme/backend", Required: true, Validate: tui.ValidateRepo},
+				{Label: "Branch", Placeholder: "main", Required: true},
+			}, []string{name, cmp.Or(repo, defRepo), cmp.Or(branch, defBranch)})
+			if err != nil {
+				return handlePromptError(err, "name, repo and branch are required in non-interactive mode", "Use --name, --repo and --branch")
 			}
-
-			// Prompt if flags weren't provided
-			if repo == "" {
-				repo = tui.PromptWithDefault("Repository (e.g. acme/backend)", defRepo)
-			}
-			if branch == "" {
-				branch = tui.PromptWithDefault("Branch (e.g. main)", defBranch)
-			}
-
-			if repo == "" || branch == "" {
-				return tui.Error("repo and branch are required", nil)
-			}
-
-			principal = buildRepoPrincipal(repo, branch)
-
-			tui.Info(fmt.Sprintf("Creating service role for principal: %s", principal))
-
-			if !tui.ConfirmDangerousAction(fmt.Sprintf("Create service role %q?", name), "yes") {
-				return tui.Cancelled()
-			}
+			name, repo, branch = vals[0], vals[1], vals[2]
 		}
+
+		if err := tui.ValidateRepo(repo); err != nil {
+			return tui.Error(fmt.Sprintf("invalid repository %q", repo), err)
+		}
+
+		principal := buildRepoPrincipal(repo, branch)
+		tui.Info(fmt.Sprintf("Creating service role for principal: %s", principal))
 
 		keyPair, err := Application.CreateServiceRole(context.Background(), name, principal)
 		if err != nil {
@@ -68,6 +54,7 @@ Examples:
 		}
 
 		tui.PrintServiceRoleSecret(keyPair)
+		tui.Info("Next: run 'envcrypt service-role grant' to give it access to an environment.")
 		return nil
 	},
 }
@@ -75,7 +62,6 @@ Examples:
 func init() {
 	serviceRoleCreateCmd.Flags().String("repo", "", "Repository identifier (e.g. acme/backend)")
 	serviceRoleCreateCmd.Flags().String("branch", "", "Branch name (e.g. main)")
-	serviceRoleCreateCmd.Flags().String("name", "", "Name of the service role (required)")
-	serviceRoleCreateCmd.MarkFlagRequired("name")
+	serviceRoleCreateCmd.Flags().String("name", "", "Name of the service role")
 	serviceRoleCmd.AddCommand(serviceRoleCreateCmd)
 }

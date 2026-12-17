@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"fmt"
+
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 
 	"github.com/spf13/cobra"
@@ -38,10 +40,10 @@ Examples:
 				"Run 'envcrypt login' to authenticate")
 		}
 
-		tui.Success("Logged in as " + email)
+		fmt.Println("Logged in as " + email)
 
 		if userID != "" {
-			tui.Info("User ID: " + userID)
+			fmt.Println("User ID: " + userID)
 		}
 
 		return nil

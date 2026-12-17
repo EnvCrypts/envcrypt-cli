@@ -28,12 +28,16 @@ Examples:
 		if newProjectName == "" {
 			vals, err := tui.RunForm([]tui.FormField{{Label: "New Project Name", Required: true, Validate: tui.ValidateProjectName}}, nil)
 			if err != nil {
-				return handlePromptError(err, "project name is required in non-interactive mode", "Use --project to provide the new project name")
+				return handlePromptError(err, "project name is required in non-interactive mode", "Pass the new project name as an argument")
 			}
 			if len(vals) == 0 || vals[0] == "" {
 				return tui.Cancelled()
 			}
 			newProjectName = vals[0]
+		}
+
+		if err := tui.ValidateProjectName(newProjectName); err != nil {
+			return tui.Error("invalid project name", err)
 		}
 
 		filename := snapshotImportFilename

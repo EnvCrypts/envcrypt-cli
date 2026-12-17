@@ -10,8 +10,8 @@ import (
 var logoutCmd = &cobra.Command{
 	Use:   "logout",
 	Short: "Lock your EnvCrypt session",
-	Long: `Logout securely ends your EnvCrypt session by discarding any
-in-memory keys and clearing local authentication state.
+	Long: `Logout securely ends your EnvCrypt session by removing your private
+key from the system keyring and clearing local authentication state.
 
 Encrypted environment variables cannot be accessed again without
 re-authenticating.
@@ -21,19 +21,21 @@ Examples:
 	SilenceUsage: true,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if !tui.ConfirmDangerousAction("Are you sure you want to logout? You will lose access to decrypt envs until you login again.", "yes") {
-			return tui.Cancelled()
-		}
-
+		var revoked bool
 		err := tui.RunActionWithSpinner("Logging out...", func() error {
-			return Application.Logout(context.Background(), email)
+			var logoutErr error
+			revoked, logoutErr = Application.Logout(context.Background())
+			return logoutErr
 		})
 
 		if err != nil {
-			return tui.Error("not logged in", err)
+			return tui.Error("logout failed", err)
 		}
 
 		tui.Success("Logged out successfully")
+		if !revoked {
+			tui.Warn("The server could not be reached, so your session there stays valid until it expires")
+		}
 		return nil
 	},
 }

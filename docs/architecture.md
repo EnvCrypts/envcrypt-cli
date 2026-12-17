@@ -15,7 +15,7 @@ EnvCrypt uses a hybrid cryptosystem with a three-tier key hierarchy:
 4.  **Local Storage**
     Private keys never leave your device unencrypted. They are stored securely in your OS native keyring.
 5.  **Authentication**
-    All API requests are signed and authenticated.
+    Requests carry a session ID that expires after 10 minutes. The CLI renews it with a refresh token that lasts 7 days, after which you log in again.
 
 ## Data Flow
 
@@ -42,3 +42,18 @@ EnvCrypt uses a hybrid cryptosystem with a three-tier key hierarchy:
 4. Admin uploads the newly wrapped PRK to the server.
 The server never sees the unwrapped PRK or DEK during this process.
 DEKs do not need to be re-encrypted when adding users, as they are encrypted with the PRK, not user keys.
+
+### Revoking Access and Rotating Keys
+1. Admin revokes the user. The server stops serving them the project immediately.
+2. Admin rotates the **PRK**, since the revoked user may still remember the old one.
+3. CLI generates a new random PRK and re-wraps every DEK with it.
+4. CLI wraps the new PRK for every active member and service role.
+5. The server swaps all of it in a single transaction, or nothing at all if the project changed in the meantime.
+
+A revoked user who is granted access again receives the current PRK, wrapped for their public key.
+
+### Recovering an Account
+1. `register` also encrypts your private key with a random **recovery key** that only you have.
+2. `recover` downloads that copy and decrypts it locally.
+3. The server sends a one-time session that only your private key can unwrap.
+4. CLI encrypts the private key with your new password and uploads it using that session.

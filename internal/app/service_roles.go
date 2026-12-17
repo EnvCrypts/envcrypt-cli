@@ -3,23 +3,17 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
 
 	"github.com/envcrypts/envcrypt-cli/internal/config"
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/google/uuid"
-	"github.com/spf13/viper"
 )
 
 func (app *App) ListServiceRoles(ctx context.Context) ([]config.ServiceRole, error) {
 
-	userID := viper.GetString("user.id")
-	if userID == "" {
-		return []config.ServiceRole{}, errors.New("user id not found")
-	}
-	uid, err := uuid.Parse(userID)
+	_, uid, err := currentUser()
 	if err != nil {
-		return []config.ServiceRole{}, errors.New("user id not valid")
+		return nil, err
 	}
 
 	var requestBody = config.ServiceRoleListRequest{
@@ -29,7 +23,6 @@ func (app *App) ListServiceRoles(ctx context.Context) ([]config.ServiceRole, err
 	var responseBody config.ServiceRoleListResponse
 	err = app.HttpClient.Do(ctx, "POST", "/service_role/get/all", requestBody, &responseBody, true)
 	if err != nil {
-		log.Print(err.Error())
 		return nil, err
 	}
 
@@ -38,11 +31,9 @@ func (app *App) ListServiceRoles(ctx context.Context) ([]config.ServiceRole, err
 
 func (app *App) CreateServiceRole(ctx context.Context, name, repoPrincipal string) (*config.ServiceRoleKeyPair, error) {
 
-	userID := viper.GetString("user.id")
-	uid, err := uuid.Parse(userID)
-
+	_, uid, err := currentUser()
 	if err != nil {
-		return nil, errors.New("user id not valid")
+		return nil, err
 	}
 
 	keypair, err := cryptoutils.GenerateServiceRoleKeyPair()
@@ -82,10 +73,9 @@ func (app *App) GetServiceRole(ctx context.Context, repoPrincipal string) (*conf
 
 func (app *App) DeleteServiceRole(ctx context.Context, serviceRoleId uuid.UUID) error {
 
-	userID := viper.GetString("user.id")
-	uid, err := uuid.Parse(userID)
+	_, uid, err := currentUser()
 	if err != nil {
-		return errors.New("user id not valid")
+		return err
 	}
 
 	var requestBody = config.ServiceRoleDeleteRequest{
@@ -115,36 +105,15 @@ func (app *App) GetPermissions(ctx context.Context, repoPrincipal string) (*conf
 }
 
 func (app *App) DelegateAccess(ctx context.Context, repoPrincipal, projectName, env string) error {
-	adminEmail, adminId := viper.GetString("user.email"), viper.GetString("user.id")
-	uid, err := uuid.Parse(adminId)
-	if err != nil || uid == uuid.Nil {
-		return errors.New("user not authenticated")
+	_, uid, err := currentUser()
+	if err != nil {
+		return err
 	}
 
 	// 1. Get Project Keys to get WrappedPRK
-	projectReq := config.GetUserProjectRequest{
-		ProjectName: projectName,
-		UserId:      uid,
-	}
-
-	var projectResp config.GetUserProjectResponse
-	if err := app.HttpClient.Do(ctx, "POST", "/projects/keys", projectReq, &projectResp, true); err != nil {
-		return errors.New("could not get project keys")
-	}
-
-	wrappedKey := &cryptoutils.WrappedKey{
-		WrappedPRK:       projectResp.WrappedPRK,
-		WrapNonce:        projectResp.WrapNonce,
-		WrapEphemeralPub: projectResp.EphemeralPublicKey,
-	}
-	privateKey, err := cryptoutils.LoadPrivateKey(adminEmail)
+	project, prk, err := app.openProject(ctx, "/projects/keys", projectName)
 	if err != nil {
-		return errors.New("user not authenticated")
-	}
-
-	prk, err := cryptoutils.UnwrapPRK(wrappedKey, privateKey)
-	if err != nil {
-		return errors.New("forbidden access: cannot unwrap project key")
+		return err
 	}
 
 	// 2. Get Service Role to get its Public Key and ID
@@ -162,7 +131,7 @@ func (app *App) DelegateAccess(ctx context.Context, repoPrincipal, projectName, 
 	// 4. Delegate Access
 	delegateReq := config.ServiceRoleDelegateRequest{
 		RepoPrincipal:      repoPrincipal,
-		ProjectId:          projectResp.ProjectId,
+		ProjectId:          project.ProjectId,
 		EnvName:            env,
 		WrappedPRK:         serviceRoleWrappedKey.WrappedPRK,
 		WrapNonce:          serviceRoleWrappedKey.WrapNonce,

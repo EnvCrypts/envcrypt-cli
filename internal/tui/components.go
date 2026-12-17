@@ -3,10 +3,11 @@ package tui
 import (
 	"encoding/base64"
 	"fmt"
-	"regexp"
+	"os"
 	"sort"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/envcrypts/envcrypt-cli/internal/config"
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 )
@@ -16,51 +17,40 @@ func Spacer() {
 	if currentMode == ModeJSON || isQuiet {
 		return
 	}
-	fmt.Println()
+	fmt.Fprintln(os.Stderr)
 }
 
 // Success prints a success message, dispatched by output mode.
-func Success(msg string) {
-	if isQuiet {
-		return
-	}
-	switch currentMode {
-	case ModeJSON:
-		JSONMessage("success", msg)
-	case ModePlain:
-		fmt.Printf("%s %s %s\n", PlainTimestamp(), PlainIconCheck, msg)
-	default:
-		fmt.Printf("%s %s\n", IconCheck, msg)
-	}
-}
+func Success(msg string) { printStatus("success", IconCheck, msg) }
 
 // Info prints an informational message, dispatched by output mode.
-func Info(msg string) {
-	if isQuiet {
-		return
-	}
-	switch currentMode {
-	case ModeJSON:
-		JSONMessage("info", msg)
-	case ModePlain:
-		fmt.Printf("%s %s %s\n", PlainTimestamp(), PlainIconInfo, msg)
+func Info(msg string) { printStatus("info", IconInfo, msg) }
+
+// Warn prints a warning message, dispatched by output mode.
+func Warn(msg string) { printStatus("warn", IconWarn, msg) }
+
+func printStatus(level string, icon lipgloss.Style, msg string) {
+	switch {
+	case currentMode == ModeJSON && (level == "success" || level == "cancelled"):
+		JSONMessage(os.Stdout, level, msg)
+	case isQuiet:
+	case currentMode == ModeJSON:
+		JSONMessage(os.Stderr, level, msg)
 	default:
-		fmt.Printf("%s %s\n", IconInfo, msg)
+		printLine(icon, msg)
 	}
 }
 
-// Warn prints a warning message, dispatched by output mode.
-func Warn(msg string) {
-	if isQuiet {
-		return
+func printLine(icon lipgloss.Style, msg string) {
+	if currentMode == ModePlain {
+		fmt.Fprint(os.Stderr, PlainTimestamp(), " ")
 	}
-	switch currentMode {
-	case ModeJSON:
-		JSONMessage("warn", msg)
-	case ModePlain:
-		fmt.Printf("%s %s %s\n", PlainTimestamp(), PlainIconWarn, msg)
-	default:
-		fmt.Printf("%s %s\n", IconWarn, msg)
+	fmt.Fprintln(os.Stderr, icon, msg)
+}
+
+func printMuted(msg string) {
+	if !isQuiet {
+		fmt.Fprintln(os.Stderr, StyleMuted.Render(msg))
 	}
 }
 
@@ -70,35 +60,7 @@ func Error(msg string, err error, hints ...string) error {
 	if len(hints) > 0 {
 		hint = hints[0]
 	}
-	return ErrorWithHint(msg, err, hint)
-}
-
-func Truncate(s string, max int) string {
-	if VisibleLen(s) <= max {
-		return s
-	}
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s
-	}
-	return string(runes[:max-1]) + "…"
-}
-
-func PadRight(s string, width int) string {
-	l := VisibleLen(s)
-	if l >= width {
-		return s
-	}
-	return s + strings.Repeat(" ", width-l)
-}
-
-func VisibleLen(s string) int {
-	return len([]rune(StripANSI(s)))
-}
-
-func StripANSI(s string) string {
-	re := regexp.MustCompile(`\x1b\[[0-9;]*m`)
-	return re.ReplaceAllString(s, "")
+	return &UIError{Message: msg, Err: err, Hint: hint}
 }
 
 func RenderDiff(diff cryptoutils.DiffingResult, oldMap, newMap map[string]string, showSecrets bool) {
@@ -121,53 +83,66 @@ func RenderDiff(diff cryptoutils.DiffingResult, oldMap, newMap map[string]string
 		return
 	}
 
-	mask := func(val string) string {
-		if showSecrets {
-			return val
+	escape := strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", `\t`).Replace
+	value := func(sep, val string) string {
+		if !showSecrets {
+			return ""
 		}
-		return "********"
+		return sep + escape(val)
 	}
 
-	// Colorized diff header
-	fmt.Println(StyleError.Render("--- old"))
-	fmt.Println(StyleSuccess.Render("+++ new"))
-	fmt.Println()
-
 	for _, key := range diff.Added {
-		fmt.Println(StyleSuccess.Render(fmt.Sprintf("+ %s=%s", key, mask(newMap[key]))))
+		fmt.Println(StyleSuccess.Render("+ " + key + value("=", newMap[key])))
 	}
 
 	for _, key := range diff.Removed {
-		fmt.Println(StyleError.Render(fmt.Sprintf("- %s=%s", key, mask(oldMap[key]))))
+		fmt.Println(StyleError.Render("- " + key + value("=", oldMap[key])))
 	}
 
 	for _, key := range diff.Modified {
-		fmt.Println(StyleWarn.Render(fmt.Sprintf("~ %s: %s → %s", key, mask(oldMap[key]), mask(newMap[key]))))
+		fmt.Println(StyleWarn.Render("~ " + key + value(": ", oldMap[key]) + value(" → ", newMap[key])))
 	}
 }
 
 func PrintEnvSummary(env map[string]string) {
+	if currentMode == ModeJSON {
+		PrintEnvKeys(env)
+		return
+	}
+
 	if len(env) == 0 {
 		Warn("No environment variables found")
 		return
 	}
 
-	if currentMode == ModeJSON {
-		JSONData(map[string]any{"count": len(env), "keys": sortedKeys(env)})
+	if isQuiet {
 		return
 	}
 
 	keys := sortedKeys(env)
 
-	fmt.Printf("%s %s\n", IconInfo, StyleMuted.Render(fmt.Sprintf("%d Environment Variables", len(keys))))
+	Info(StyleMuted.Render(fmt.Sprintf("%d Environment Variables", len(keys))))
 
 	const maxShown = 10
 	for i, k := range keys {
 		if i == maxShown {
-			fmt.Printf("  %s\n", StyleMuted.Render(fmt.Sprintf("+%d more", len(keys)-maxShown)))
+			fmt.Fprintf(os.Stderr, "  %s\n", StyleMuted.Render(fmt.Sprintf("+%d more", len(keys)-maxShown)))
 			break
 		}
-		fmt.Printf("  %s\n", k)
+		fmt.Fprintf(os.Stderr, "  %s\n", k)
+	}
+}
+
+func PrintEnvKeys(env map[string]string) {
+	keys := sortedKeys(env)
+
+	if currentMode == ModeJSON {
+		JSONData(map[string]any{"count": len(keys), "keys": keys})
+		return
+	}
+
+	for _, k := range keys {
+		fmt.Println(k)
 	}
 }
 
@@ -181,10 +156,6 @@ func sortedKeys(m map[string]string) []string {
 }
 
 func PrintServiceRoleSecret(keyPair *config.ServiceRoleKeyPair) {
-	Spacer()
-	Warn("This is a one-time view. Save these credentials securely!")
-	fmt.Println(StyleMuted.Render("These keys allow read/write access to project secrets."))
-
 	pub := base64.StdEncoding.EncodeToString(keyPair.PublicKey)
 	priv := base64.StdEncoding.EncodeToString(keyPair.PrivateKey)
 
@@ -196,12 +167,23 @@ func PrintServiceRoleSecret(keyPair *config.ServiceRoleKeyPair) {
 		return
 	}
 
-	content := fmt.Sprintf(
-		"ENVCRYPT_SERVICE_ROLE_PUBLIC_KEY=%s\nENVCRYPT_SERVICE_ROLE_PRIVATE_KEY=%s",
-		pub, priv,
-	)
+	printLine(IconWarn, "Save these keys now, they are shown only once.\n    The private key belongs in the CI secret ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY.")
+	fmt.Fprintln(os.Stderr)
+	fmt.Println("ENVCRYPT_SERVICE_ROLE_PUBLIC_KEY=" + pub)
+	fmt.Println("ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY=" + priv)
+	fmt.Fprintln(os.Stderr)
+}
 
-	fmt.Println(BoxStyleWarn.Render(StyleSuccess.Render(content)))
+func PrintRecoveryKey(key string) {
+	if currentMode == ModeJSON {
+		JSONData(map[string]string{"recovery_key": key})
+		return
+	}
+
+	printLine(IconWarn, "Save this recovery key now, it is never shown again.\n    It is the only way back into your account if you forget your password.")
+	fmt.Fprintln(os.Stderr)
+	fmt.Println(key)
+	fmt.Fprintln(os.Stderr)
 }
 
 func PrintServiceRoleDetail(role *config.ServiceRole) {
@@ -210,7 +192,7 @@ func PrintServiceRoleDetail(role *config.ServiceRole) {
 		return
 	}
 
-	Info(fmt.Sprintf("Service Role: %s", role.Name))
+	fmt.Printf("%s Service Role: %s\n", IconInfo, role.Name)
 
 	fmt.Printf("  %s %s\n", HeaderStyle.Render("ID:"), role.ID)
 	fmt.Printf("  %s %s\n", HeaderStyle.Render("Repo:"), role.RepoPrincipal)
@@ -228,7 +210,7 @@ func PrintServiceRolePermissions(perm *config.ServiceRolePermsResponse, repoPrin
 		return
 	}
 
-	Info(fmt.Sprintf("Permissions for %s", repoPrincipal))
+	fmt.Printf("%s Permissions for %s\n", IconInfo, repoPrincipal)
 
 	fmt.Printf("  %s %s\n", HeaderStyle.Render("Project:"), perm.ProjectName)
 	fmt.Printf("  %s %s\n", HeaderStyle.Render("Env:"), perm.Env)

@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/ecdh"
 	"errors"
+	"net/http"
 
+	"github.com/envcrypts/envcrypt-cli/internal/client"
 	"github.com/envcrypts/envcrypt-cli/internal/config"
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
-	"github.com/google/uuid"
 	"github.com/spf13/viper"
 )
 
@@ -41,27 +42,7 @@ func (app *App) Login(ctx context.Context, email, password string) error {
 		return err
 	}
 
-	err = cryptoutils.SaveUserEmail(email)
-	if err != nil {
-		return err
-	}
-
-	err = cryptoutils.SaveUserId(responseBody.User.Id)
-	if err != nil {
-		return err
-	}
-
-	err = cryptoutils.SaveAccessToken(responseBody.Session.AccessToken.String())
-	if err != nil {
-		return err
-	}
-
-	err = cryptoutils.SaveRefreshToken(responseBody.Session.RefreshToken.String())
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return cryptoutils.SaveUser(email, responseBody.User.Id, responseBody.Session)
 }
 
 func (app *App) Register(ctx context.Context, email, password string) (*config.KeyPair, error) {
@@ -92,75 +73,28 @@ func (app *App) Register(ctx context.Context, email, password string) (*config.K
 
 	err = cryptoutils.SavePrivateKey(email, keypair.PrivateKey)
 	if err != nil {
-		return nil, err
+		return keypair, err
 	}
 
-	err = cryptoutils.SaveUserEmail(email)
-	if err != nil {
-		return nil, err
-	}
-
-	err = cryptoutils.SaveUserId(responseBody.User.Id)
-	if err != nil {
-		return nil, err
-	}
-
-	err = cryptoutils.SaveAccessToken(responseBody.Session.AccessToken.String())
-	if err != nil {
-		return nil, err
-	}
-
-	err = cryptoutils.SaveRefreshToken(responseBody.Session.RefreshToken.String())
-	if err != nil {
-		return nil, err
-	}
-
-	return keypair, nil
+	return keypair, cryptoutils.SaveUser(email, responseBody.User.Id, responseBody.Session)
 }
 
-func (app *App) Logout(ctx context.Context, email string) error {
-	var errs []error
-
-	userId := viper.GetString("user.id")
-	uid, err := uuid.Parse(userId)
+func (app *App) Logout(ctx context.Context) (bool, error) {
+	email, uid, err := currentUser()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	var requestBody = config.LogoutRequestBody{
 		UserID: uid,
 	}
 	var responseBody config.LogoutResponseBody
-	err = app.HttpClient.Do(ctx, "POST", "/users/logout", requestBody, &responseBody, false)
-	if err != nil {
-		return err
-	}
+	err = app.HttpClient.Do(ctx, "POST", "/users/logout", requestBody, &responseBody, true)
 
-	if err := cryptoutils.DeletePrivateKey(email); err != nil {
-		errs = append(errs, err)
-	}
+	var httpErr *client.HTTPError
+	revoked := err == nil || (errors.As(err, &httpErr) && httpErr.Status == http.StatusUnauthorized)
 
-	if err := cryptoutils.RemoveUserEmail(); err != nil {
-		errs = append(errs, err)
-	}
-
-	if err := cryptoutils.RemoveUserId(); err != nil {
-		errs = append(errs, err)
-	}
-
-	if err := cryptoutils.RemoveAccessToken(); err != nil {
-		errs = append(errs, err)
-	}
-
-	if err := cryptoutils.RemoveRefreshToken(); err != nil {
-		errs = append(errs, err)
-	}
-
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-
-	return nil
+	return revoked, errors.Join(cryptoutils.DeletePrivateKey(email), cryptoutils.RemoveUser())
 }
 
 func (app *App) RecoverInit(ctx context.Context, email string) (*config.RecoveryInitResponse, error) {
@@ -174,7 +108,7 @@ func (app *App) RecoverInit(ctx context.Context, email string) (*config.Recovery
 	return &responseBody, nil
 }
 
-func (app *App) RecoverComplete(ctx context.Context, email, newPassword string, plaintextPrivateKey []byte) error {
+func (app *App) RecoverComplete(ctx context.Context, email, newPassword string, plaintextPrivateKey []byte, recovery *config.RecoveryInitResponse) error {
 
 	curve := ecdh.X25519()
 	privateKey, err := curve.NewPrivateKey(plaintextPrivateKey)
@@ -187,6 +121,19 @@ func (app *App) RecoverComplete(ctx context.Context, email, newPassword string, 
 		return err
 	}
 
+	if len(recovery.WrappedSession) > 0 {
+		session, err := cryptoutils.UnwrapRecoverySession(&cryptoutils.WrappedKey{
+			WrappedPRK:       recovery.WrappedSession,
+			WrapNonce:        recovery.WrapNonce,
+			WrapEphemeralPub: recovery.EphemeralPublicKey,
+		}, plaintextPrivateKey)
+		if err != nil {
+			return err
+		}
+		viper.Set("user.access_token", session.String())
+		viper.Set("user.refresh_token", "")
+	}
+
 	completeReq := config.RecoveryCompleteRequest{
 		Email:                   email,
 		Password:                newPassword,
@@ -196,10 +143,9 @@ func (app *App) RecoverComplete(ctx context.Context, email, newPassword string, 
 	}
 
 	var responseBody config.RecoveryCompleteResponse
-	err = app.HttpClient.Do(ctx, "POST", "/users/recovery/complete", completeReq, &responseBody, false)
-	if err != nil {
-		return err
+	err = app.HttpClient.Do(ctx, "POST", "/users/recovery/complete", completeReq, &responseBody, true)
+	if errors.Is(err, client.ErrNotLoggedIn) {
+		return errors.New("the recovery session expired, run 'envcrypt recover' again")
 	}
-
-	return nil
+	return err
 }

@@ -54,21 +54,13 @@ type SetAccessRequest struct {
 	UserEmail   string    `json:"user_email"`
 	AdminId     uuid.UUID `json:"admin_id"`
 	IsRevoked   bool      `json:"is_revoked"`
+
+	WrappedPRK         []byte `json:"wrapped_prk,omitempty"`
+	WrapNonce          []byte `json:"wrap_nonce,omitempty"`
+	EphemeralPublicKey []byte `json:"ephemeral_public_key,omitempty"`
 }
 type SetAccessResponse struct {
 	Message string `json:"message"`
-}
-
-type GetUserProjectRequest struct {
-	ProjectName string    `json:"project_name"`
-	UserId      uuid.UUID `json:"user_id"`
-}
-
-type GetUserProjectResponse struct {
-	ProjectId          uuid.UUID `json:"project_id"`
-	WrappedPRK         []byte    `json:"wrapped_prk"`
-	WrapNonce          []byte    `json:"wrap_nonce"`
-	EphemeralPublicKey []byte    `json:"ephemeral_public_key"`
 }
 
 type GetMemberProjectRequest struct {
@@ -81,13 +73,7 @@ type GetMemberProjectResponse struct {
 	WrappedPRK         []byte    `json:"wrapped_prk"`
 	WrapNonce          []byte    `json:"wrap_nonce"`
 	EphemeralPublicKey []byte    `json:"ephemeral_public_key"`
-}
-
-type GetProjectByRepo struct {
-	RepoPrincipal string `json:"repo_principal"`
-}
-type GetProjectByNameResponse struct {
-	ProjectID uuid.UUID `json:"project_id"`
+	PRKVersion         int32     `json:"prk_version"`
 }
 
 type WrappedKey struct {
@@ -102,6 +88,18 @@ type MemberPublicKey struct {
 	PublicKey []byte    `json:"public_key"`
 }
 
+type ServiceRoleWrappedKey struct {
+	ServiceRoleID      uuid.UUID `json:"service_role_id"`
+	WrappedPRK         []byte    `json:"wrapped_prk"`
+	WrapNonce          []byte    `json:"wrap_nonce"`
+	EphemeralPublicKey []byte    `json:"ephemeral_public_key"`
+}
+
+type ServiceRolePublicKey struct {
+	ServiceRoleID uuid.UUID `json:"service_role_id"`
+	PublicKey     []byte    `json:"public_key"`
+}
+
 type WrappedDEK struct {
 	EnvVersionID uuid.UUID `json:"env_version_id"`
 	WrappedDEK   []byte    `json:"wrapped_dek"`
@@ -114,10 +112,11 @@ type RotateInitRequest struct {
 }
 
 type RotateInitResponse struct {
-	WrappedPRKs      []WrappedKey      `json:"wrapped_prks"`
-	WrappedDEKs      []WrappedDEK      `json:"wrapped_deks"`
-	MemberPublicKeys []MemberPublicKey `json:"member_public_keys"`
-	PRKVersion       int32             `json:"prk_version"`
+	WrappedPRKs           []WrappedKey           `json:"wrapped_prks"`
+	WrappedDEKs           []WrappedDEK           `json:"wrapped_deks"`
+	MemberPublicKeys      []MemberPublicKey      `json:"member_public_keys"`
+	ServiceRolePublicKeys []ServiceRolePublicKey `json:"service_role_public_keys"`
+	PRKVersion            int32                  `json:"prk_version"`
 }
 
 type NewWrappedDEK struct {
@@ -127,11 +126,12 @@ type NewWrappedDEK struct {
 }
 
 type RotateCommitRequest struct {
-	ProjectID          uuid.UUID       `json:"project_id"`
-	UserID             uuid.UUID       `json:"user_id"`
-	ExpectedPRKVersion int32           `json:"expected_prk_version"`
-	NewWrappedPRKs     []WrappedKey    `json:"new_wrapped_prks"`
-	NewWrappedDEKs     []NewWrappedDEK `json:"new_wrapped_deks"`
+	ProjectID          uuid.UUID               `json:"project_id"`
+	UserID             uuid.UUID               `json:"user_id"`
+	ExpectedPRKVersion int32                   `json:"expected_prk_version"`
+	NewWrappedPRKs     []WrappedKey            `json:"new_wrapped_prks"`
+	NewWrappedDEKs     []NewWrappedDEK         `json:"new_wrapped_deks"`
+	NewServiceRolePRKs []ServiceRoleWrappedKey `json:"new_service_role_prks"`
 }
 
 type RotateCommitResponse struct {
