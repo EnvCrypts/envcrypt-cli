@@ -7,60 +7,45 @@ import (
 	"github.com/envcrypts/envcrypt-cli/internal/config"
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/google/uuid"
-	"github.com/spf13/viper"
 )
 
-func (app *App) AddUserToProject(ctx context.Context, memberEmail, projectName string) error {
-	adminEmail, adminId := viper.GetString("user.email"), viper.GetString("user.id")
-	uid, err := uuid.Parse(adminId)
-	if err != nil || uid == uuid.Nil {
-		return errors.New("user not authenticated")
-	}
-
-	projectReq := config.GetUserProjectRequest{
-		ProjectName: projectName,
-		UserId:      uid,
-	}
-
-	var projectResp config.GetUserProjectResponse
-	if err := app.HttpClient.Do(ctx, "POST", "/projects/keys", projectReq, &projectResp, true); err != nil {
-		return errors.New("could not get project keys")
-	}
-
-	wrappedKey := &cryptoutils.WrappedKey{
-		WrappedPRK:       projectResp.WrappedPRK,
-		WrapNonce:        projectResp.WrapNonce,
-		WrapEphemeralPub: projectResp.EphemeralPublicKey,
-	}
-	privateKey, err := cryptoutils.LoadPrivateKey(adminEmail)
-	if err != nil {
-		return errors.New("user not authenticated")
-	}
-
-	prk, err := cryptoutils.UnwrapPRK(wrappedKey, privateKey)
-	if err != nil {
-		return errors.New("forbidden access")
-	}
-
-	// Get Member's publicKey
+func (app *App) wrapKeyForUser(ctx context.Context, prk []byte, email string) (uuid.UUID, *cryptoutils.WrappedKey, error) {
 	pubKeyReq := config.UserKeyRequestBody{
-		Email: memberEmail,
+		Email: email,
 	}
 
 	var pubKeyResp config.UserKeyResponseBody
-	if err := app.HttpClient.Do(ctx, "POST", "/users/search", pubKeyReq, &pubKeyResp, false); err != nil {
-		return errors.New("user not found")
+	if err := app.HttpClient.Do(ctx, "POST", "/users/search", pubKeyReq, &pubKeyResp, true); err != nil {
+		return uuid.Nil, nil, err
 	}
 
-	// Wrap Key for user
-	memberWrappedKey, err := cryptoutils.WrapPRKForUser(prk, pubKeyResp.PublicKey)
+	wrappedKey, err := cryptoutils.WrapPRKForUser(prk, pubKeyResp.PublicKey)
 	if err != nil {
-		return errors.New("unable to wrap user key")
+		return uuid.Nil, nil, errors.New("unable to wrap user key")
+	}
+
+	return pubKeyResp.UserId, wrappedKey, nil
+}
+
+func (app *App) AddUserToProject(ctx context.Context, memberEmail, projectName string) error {
+	_, uid, err := currentUser()
+	if err != nil {
+		return err
+	}
+
+	_, prk, err := app.openProject(ctx, "/projects/keys", projectName)
+	if err != nil {
+		return err
+	}
+
+	memberId, memberWrappedKey, err := app.wrapKeyForUser(ctx, prk, memberEmail)
+	if err != nil {
+		return err
 	}
 
 	addReq := config.AddUserToProjectRequest{
 		ProjectName:        projectName,
-		UserId:             pubKeyResp.UserId,
+		UserId:             memberId,
 		AdminId:            uid,
 		WrappedPRK:         memberWrappedKey.WrappedPRK,
 		WrapNonce:          memberWrappedKey.WrapNonce,
@@ -68,19 +53,13 @@ func (app *App) AddUserToProject(ctx context.Context, memberEmail, projectName s
 	}
 
 	var addResp config.AddUserToProjectResponse
-	if err := app.HttpClient.Do(ctx, "POST", "/projects/addUser", addReq, &addResp, true); err != nil {
-		return err
-	}
-
-	return nil
+	return app.HttpClient.Do(ctx, "POST", "/projects/addUser", addReq, &addResp, true)
 }
 
 func (app *App) RevokeAccess(ctx context.Context, projectName, userEmail string) error {
-
-	adminId := viper.GetString("user.id")
-	uid, err := uuid.Parse(adminId)
-	if err != nil || uid == uuid.Nil {
-		return errors.New("user not authenticated")
+	_, uid, err := currentUser()
+	if err != nil {
+		return err
 	}
 
 	revokeRequest := config.SetAccessRequest{
@@ -91,30 +70,34 @@ func (app *App) RevokeAccess(ctx context.Context, projectName, userEmail string)
 	}
 
 	var revokeResp config.SetAccessResponse
-	if err := app.HttpClient.Do(ctx, "POST", "/projects/access", revokeRequest, &revokeResp, true); err != nil {
-		return errors.New("could not revoke access")
-	}
-
-	return nil
+	return app.HttpClient.Do(ctx, "POST", "/projects/access", revokeRequest, &revokeResp, true)
 }
 
 func (app *App) GiveAccess(ctx context.Context, projectName, userEmail string) error {
-	adminId := viper.GetString("user.id")
-	uid, err := uuid.Parse(adminId)
-	if err != nil || uid == uuid.Nil {
-		return errors.New("user not authenticated")
+	_, uid, err := currentUser()
+	if err != nil {
+		return err
+	}
+
+	_, prk, err := app.openProject(ctx, "/projects/keys", projectName)
+	if err != nil {
+		return err
+	}
+
+	_, memberWrappedKey, err := app.wrapKeyForUser(ctx, prk, userEmail)
+	if err != nil {
+		return err
 	}
 
 	setAccessRequest := config.SetAccessRequest{
-		ProjectName: projectName,
-		UserEmail:   userEmail,
-		AdminId:     uid,
-		IsRevoked:   false,
+		ProjectName:        projectName,
+		UserEmail:          userEmail,
+		AdminId:            uid,
+		IsRevoked:          false,
+		WrappedPRK:         memberWrappedKey.WrappedPRK,
+		WrapNonce:          memberWrappedKey.WrapNonce,
+		EphemeralPublicKey: memberWrappedKey.WrapEphemeralPub,
 	}
 	var setAccessResp config.SetAccessResponse
-	if err := app.HttpClient.Do(ctx, "POST", "/projects/access", setAccessRequest, &setAccessResp, true); err != nil {
-		return errors.New("could not set access")
-	}
-
-	return nil
+	return app.HttpClient.Do(ctx, "POST", "/projects/access", setAccessRequest, &setAccessResp, true)
 }

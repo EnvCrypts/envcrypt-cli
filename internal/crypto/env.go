@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/joho/godotenv"
 )
+
+const envHeader = "# envcrypt env v2\n"
 
 func ParseEnv(raw []byte) (map[string]string, error) {
 	env, err := godotenv.UnmarshalBytes(raw)
@@ -19,30 +23,39 @@ func ParseEnv(raw []byte) (map[string]string, error) {
 
 	return env, nil
 }
+
 func EncodeEnv(env map[string]string) ([]byte, error) {
-	s, err := godotenv.Marshal(env)
-	if err != nil {
-		return nil, err
+	var b strings.Builder
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		line, err := encodeEnvLine(key, env[key])
+		if err != nil {
+			return nil, err
+		}
+		b.WriteString(line)
 	}
-	return []byte(s), nil
+
+	return []byte(b.String()), nil
 }
 
-func NormalizeEnv(env map[string]string) []byte {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	var b strings.Builder
-	for _, k := range keys {
-		b.WriteString(k)
-		b.WriteString("=")
-		b.WriteString(env[k])
-		b.WriteString("\n")
+func encodeEnvLine(key, value string) (string, error) {
+	escaped, err := godotenv.Marshal(map[string]string{key: value})
+	if err != nil {
+		return "", err
 	}
 
-	return []byte(b.String())
+	lines := []string{escaped, key + "='" + value + "'", key + "=" + value, key + "=" + strings.ReplaceAll(value, "$", `\$`)}
+	if strings.ContainsAny(value, "\\\"!$`") {
+		lines[0], lines[1] = lines[1], lines[0]
+	}
+
+	for _, line := range lines {
+		parsed, err := ParseEnv([]byte(line + "\n"))
+		if err == nil && maps.Equal(parsed, map[string]string{key: value}) {
+			return line + "\n", nil
+		}
+	}
+
+	return "", fmt.Errorf("the value of %s can't be written to an env file, try encoding it as base64", key)
 }
 
 func CompressEnv(data []byte) ([]byte, error) {
@@ -70,22 +83,14 @@ func DecompressEnv(data []byte) ([]byte, error) {
 }
 
 func PrepareEnvForStorage(parsed map[string]string) ([]byte, error) {
-	normalized := NormalizeEnv(parsed)
-
-	compressed, err := CompressEnv(normalized)
-	if err != nil {
-		return nil, errors.New("could not compress env")
-	}
-
-	return compressed, nil
-}
-
-func PrepareEnvForRollback(env map[string]string) ([]byte, error) {
-	normalized := NormalizeEnv(env)
-
-	compressed, err := CompressEnv(normalized)
+	encoded, err := EncodeEnv(parsed)
 	if err != nil {
 		return nil, err
+	}
+
+	compressed, err := CompressEnv(append([]byte(envHeader), encoded...))
+	if err != nil {
+		return nil, errors.New("could not compress env")
 	}
 
 	return compressed, nil
@@ -97,7 +102,26 @@ func ReadCompressedEnv(data []byte) (map[string]string, error) {
 		return nil, errors.New("could not decompress env")
 	}
 
-	return ParseEnv(decompressed)
+	if bytes.HasPrefix(decompressed, []byte(envHeader)) {
+		return ParseEnv(decompressed)
+	}
+
+	return parseRawEnv(decompressed)
+}
+
+func parseRawEnv(raw []byte) (map[string]string, error) {
+	env := make(map[string]string)
+	lastKey := ""
+	for line := range strings.Lines(string(raw)) {
+		key, value, found := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+		if !found || key <= lastKey {
+			return nil, errors.New("a multi-line value was stored by an older envcrypt and can't be read, push it again")
+		}
+		env[key] = value
+		lastKey = key
+	}
+
+	return env, nil
 }
 
 type DiffingResult struct {
@@ -124,6 +148,10 @@ func DiffEnvVersions(oldVersion, newVersion map[string]string) DiffingResult {
 			Removed = append(Removed, key)
 		}
 	}
+
+	slices.Sort(Added)
+	slices.Sort(Removed)
+	slices.Sort(Modified)
 
 	return DiffingResult{Added: Added, Removed: Removed, Modified: Modified}
 }

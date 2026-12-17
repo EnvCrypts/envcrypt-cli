@@ -17,23 +17,25 @@ As an admin, create a service role for your repository.
 
 ```bash
 envcrypt service-role create \
-  --repo github:acme/billing-backend \
+  --repo acme/billing-backend \
   --branch main \
   --name sp-billing-backend
 ```
 *Note: Make sure to save the output private key! It is only shown once.*
 
-If you don't provide the flags, the CLI can attempt to auto-detect them from your current Git context.
+If you leave out `--repo` or `--branch`, the CLI suggests the ones from your current Git context.
+
+The service role is identified by its **principal**, which matches the subject of the GitHub OIDC token: `repo:acme/billing-backend:ref:refs/heads/main`.
 
 ## Step 2: Grant Access
 
-Grant the new service role access to the specific project and environment it needs to pull.
+Grant the new service role access to the project and environment it needs to pull. A service role can access one environment, so create one per branch you deploy from. Only the person who created a service role can grant it.
 
 ```bash
 envcrypt service-role grant \
-  --service-role sp-billing-backend \
+  --service-role repo:acme/billing-backend:ref:refs/heads/main \
   --project billing-service \
-  --env main
+  --env prod
 ```
 
 ## Step 3: Setup CI/CD (GitHub Actions Example)
@@ -58,7 +60,7 @@ jobs:
     
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Install EnvCrypt CLI
         run: |
@@ -66,7 +68,7 @@ jobs:
 
       - name: Get GitHub OIDC Token
         id: oidc
-        uses: actions/github-script@v6
+        uses: actions/github-script@v7
         with:
           script: |
             const token = await core.getIDToken('envcrypts/envcrypt')
@@ -75,16 +77,18 @@ jobs:
       - name: Pull Environment Variables
         env:
           ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY: ${{ secrets.ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY }}
-        run: |          
+          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+        run: |
           envcrypt ci login \
-            --oidc-token "${{ steps.oidc.outputs.token }}" \
-            --env main \
+            --oidc-token "$OIDC_TOKEN" \
+            --env prod \
             --output .env
-            
+
       - name: Build and Deploy (Using Secrets)
         run: |
           # The secrets are automatically injected into $GITHUB_ENV and available to subsequent steps!
           # You can also use the generated .env file directly if needed.
-          make deploy```
+          make deploy
+```
 
-> **Note**: The `envcrypt ci login` command specifically requires the `--oidc-token` and `--env` flags, and expects the `ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY` environment variable to be set in the runner's context.
+> **Note**: The `envcrypt ci login` command specifically requires the `--oidc-token` and `--env` flags, and expects the `ENVCRYPT_SERVICE_ROLE_PRIVATE_KEY` environment variable to be set in the runner's context. If you host your own server, also set `ENVCRYPT_API_BASE_URL`.

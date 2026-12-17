@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,33 +12,68 @@ import (
 	"github.com/spf13/viper"
 )
 
-func Load() error {
-
+func configPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	appDir := filepath.Join(dir, "envcrypt")
-	if err := os.MkdirAll(appDir, 0755); err != nil {
-		return err
+	if err := os.MkdirAll(appDir, 0700); err != nil {
+		return "", err
 	}
 
-	viper.SetConfigName("config")
-	viper.SetConfigType("yaml")
-	viper.AddConfigPath(appDir)
+	return filepath.Join(appDir, "config.yaml"), nil
+}
+
+func Load() error {
+	path, err := configPath()
+	if err != nil {
+		return err
+	}
+	viper.SetConfigFile(path)
 
 	// Defaults
 	viper.SetDefault("api.base_url", "https://api-envcrypt.vijayvenkatj.in")
 
 	// Allow ENV override (ENVCRYPT_USER_EMAIL, etc.)
 	viper.SetEnvPrefix("envcrypt")
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.AutomaticEnv()
 
 	// Read if exists (don’t fail if missing)
-	_ = viper.ReadInConfig()
+	if err := viper.ReadInConfig(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("could not read %s: %w", path, err)
+	}
 
 	return nil
+}
+
+func Save(settings map[string]string) error {
+	path, err := configPath()
+	if err != nil {
+		return err
+	}
+
+	file := viper.New()
+	file.SetConfigFile(path)
+	file.SetConfigPermissions(0600)
+	if err := file.ReadInConfig(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	for key, value := range settings {
+		file.Set(key, value)
+		viper.Set(key, value)
+	}
+
+	tempPath := fmt.Sprintf("%s.%d.yaml", path, os.Getpid())
+	defer os.Remove(tempPath)
+	if err := file.WriteConfigAs(tempPath); err != nil {
+		return err
+	}
+
+	return os.Rename(tempPath, path)
 }
 
 func SaveBackendURL(url string) error {
@@ -45,24 +82,7 @@ func SaveBackendURL(url string) error {
 		return err
 	}
 
-	viper.Set("api.base_url", url)
-
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return err
-	}
-
-	appDir := filepath.Join(dir, "envcrypt")
-	if err := os.MkdirAll(appDir, 0755); err != nil {
-		return err
-	}
-	path := filepath.Join(appDir, "config.yaml")
-
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return viper.WriteConfigAs(path)
-	}
-
-	return viper.WriteConfig()
+	return Save(map[string]string{"api.base_url": url})
 }
 
 func validateBackendURL(raw string) error {

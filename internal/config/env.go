@@ -15,12 +15,14 @@ type AddEnvRequest struct {
 	WrappedDEK        []byte `json:"wrapped_dek,omitempty"`
 	DekNonce          []byte `json:"dek_nonce,omitempty"`
 	EncryptionVersion int32  `json:"encryption_version"`
+	PRKVersion        int32  `json:"prk_version"`
 
 	Metadata Metadata `json:"metadata"`
 }
 
 type AddEnvResponse struct {
 	Message string `json:"message"`
+	Version int32  `json:"version"`
 }
 
 type GetEnvRequest struct {
@@ -47,13 +49,10 @@ type GetEnvVersionsRequest struct {
 }
 
 type EnvResponse struct {
-	CipherText        []byte   `json:"cipher_text"`
-	Nonce             []byte   `json:"nonce"`
-	WrappedDEK        []byte   `json:"wrapped_dek,omitempty"`
-	DekNonce          []byte   `json:"dek_nonce,omitempty"`
-	EncryptionVersion int32    `json:"encryption_version"`
-	Version           int32    `json:"version"`
-	Metadata          Metadata `json:"metadata"`
+	GetEnvResponse
+
+	Version  int32    `json:"version"`
+	Metadata Metadata `json:"metadata"`
 }
 type GetEnvVersionsResponse struct {
 	EnvVersions []EnvResponse `json:"env_versions"`
@@ -61,12 +60,6 @@ type GetEnvVersionsResponse struct {
 
 type GetEnvForCIRequest struct {
 	ProjectId uuid.UUID `json:"project_id"`
+	SessionId uuid.UUID `json:"session_id"`
 	EnvName   string    `json:"env_name"`
-}
-type GetEnvForCIResponse struct {
-	CipherText        []byte `json:"cipher_text"`
-	Nonce             []byte `json:"nonce"`
-	WrappedDEK        []byte `json:"wrapped_dek,omitempty"`
-	DekNonce          []byte `json:"dek_nonce,omitempty"`
-	EncryptionVersion int32  `json:"encryption_version"`
 }

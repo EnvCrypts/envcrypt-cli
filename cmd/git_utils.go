@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/envcrypts/envcrypt-cli/internal/tui"
 )
 
 func getRepoFromGit() (string, error) {
@@ -12,12 +15,21 @@ func getRepoFromGit() (string, error) {
 		return "", err
 	}
 
-	url := strings.TrimSpace(string(out))
-	url = strings.TrimSuffix(url, ".git")
-	url = strings.ReplaceAll(url, "git@github.com:", "")
-	url = strings.ReplaceAll(url, "https://github.com/", "")
+	return repoFromRemote(string(out)), nil
+}
 
-	return url, nil
+func repoFromRemote(remote string) string {
+	remote = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(remote), "/"), ".git")
+	parts := strings.FieldsFunc(remote, func(r rune) bool { return r == '/' || r == ':' })
+
+	return strings.Join(parts[max(0, len(parts)-2):], "/")
+}
+
+func warnIfNotIgnored(path string) {
+	var exitErr *exec.ExitError
+	if err := exec.Command("git", "check-ignore", "-q", path).Run(); errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		tui.Warn(path + " is not ignored by git, add it to .gitignore so it never gets committed")
+	}
 }
 
 func getCurrentBranch() (string, error) {

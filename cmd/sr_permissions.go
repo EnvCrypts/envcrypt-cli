@@ -6,12 +6,12 @@ import (
 )
 
 var serviceRolePermissionsCmd = &cobra.Command{
-	Use:   "permissions <name>",
+	Use:   "permissions [principal]",
 	Short: "View what a service role can access",
 	Long: `View the project environments a service role has access to.
 
 Examples:
-  envcrypt service-role permissions github:acme/backend:ref:refs/heads/main
+  envcrypt service-role permissions repo:acme/backend:ref:refs/heads/main
   envcrypt service-role permissions`,
 	Args:         cobra.MaximumNArgs(1),
 	SilenceUsage: true,
@@ -23,15 +23,11 @@ Examples:
 		}
 
 		if repoPrincipal == "" {
-			if !tui.IsInteractive() {
-				return tui.Error("service role principal is required in non-interactive mode", nil, "Use --principal or pass the principal as an argument")
+			picked, err := pickServiceRole(cmd)
+			if err != nil {
+				return err
 			}
-			defPrincipal, _, _, _ := DetectGitContext()
-			repoPrincipal = tui.PromptWithDefault("Service Role Principal", defPrincipal)
-		}
-
-		if repoPrincipal == "" {
-			return tui.Error("service role principal is required", nil)
+			repoPrincipal = picked
 		}
 
 		perm, err := Application.GetPermissions(cmd.Context(), repoPrincipal)

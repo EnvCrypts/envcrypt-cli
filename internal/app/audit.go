@@ -2,11 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 
 	"github.com/envcrypts/envcrypt-cli/internal/config"
-	"github.com/google/uuid"
-	"github.com/spf13/viper"
 )
 
 type AuditOptions struct {
@@ -17,16 +14,10 @@ type AuditOptions struct {
 	Status     string
 	From       string
 	To         string
-	JSON       bool
 }
 
 func (app *App) GetProjectAuditLogs(ctx context.Context, projectName string, opts AuditOptions) (*config.ProjectAuditResponse, error) {
-	userId := viper.GetString("user.id")
-	if userId == "" {
-		return nil, errors.New("missing user id")
-	}
-
-	uid, err := uuid.Parse(userId)
+	_, uid, err := currentUser()
 	if err != nil {
 		return nil, err
 	}

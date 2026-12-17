@@ -1,12 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
-	"path"
+	"runtime"
 	"strings"
+	"syscall"
 
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
@@ -29,12 +29,13 @@ Examples:
   envcrypt run my-project prod -- npm start
   envcrypt run my-project prod npm start
   envcrypt run --project my-project --env dev -- python app.py
-  envcrypt run --env staging -- npm run build`,
+  envcrypt run --env staging -- npm run build
+  envcrypt run my-project prod --print`,
 	Args:         cobra.ArbitraryArgs,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dashIndex := cmd.ArgsLenAtDash()
-		commandArgs := []string{}
+		var commandArgs []string
 
 		if dashIndex != -1 {
 			argsBeforeDash := args[:dashIndex]
@@ -72,7 +73,7 @@ Examples:
 			}
 		} else {
 			switch {
-			case runProject == "" && runEnvName == "" && len(args) >= 3:
+			case runProject == "" && runEnvName == "" && (len(args) >= 3 || runPrint && len(args) == 2):
 				runProject = args[0]
 				runEnvName = args[1]
 				commandArgs = args[2:]
@@ -87,39 +88,20 @@ Examples:
 			}
 		}
 
-		if len(commandArgs) == 0 {
+		if len(commandArgs) == 0 && !runPrint {
 			return tui.Error("missing command to run", nil, "Provide a command after -- or after [project] [env]")
 		}
 
 		projectName := runProject
-		if projectName == "" && !tui.IsInteractive() {
-			return tui.Error("project is required in non-interactive mode", nil, "Use --project or provide [project]")
-		}
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project to run", false)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			defaultProject := ""
-			repo, errGit := getRepoFromGit()
-			if errGit == nil && repo != "" {
-				defaultProject = path.Base(repo)
-			}
-
-			projectName, err = tui.RunPickerWithDefault("Select a project to run", names, defaultProject)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or provide [project]")
-			}
+			projectName = picked
 		}
 
 		envName := runEnvName
-		if envName == "" && !tui.IsInteractive() {
-			return tui.Error("environment is required in non-interactive mode", nil, "Use --env or provide [env]")
-		}
 		if envName == "" {
 			picked, err := tui.RunEnvPicker(projectName)
 			if err != nil {
@@ -157,8 +139,16 @@ Examples:
 		}
 
 		if runPrint {
-			tui.PrintEnvSummary(envMap)
+			tui.PrintEnvKeys(envMap)
 			return nil
+		}
+
+		if runtime.GOOS != "windows" {
+			binary, err := exec.LookPath(commandArgs[0])
+			if err == nil {
+				err = syscall.Exec(binary, commandArgs, mergeEnviron(envMap))
+			}
+			return tui.Error("command failed", err)
 		}
 
 		command := exec.CommandContext(cmd.Context(), commandArgs[0], commandArgs[1:]...)

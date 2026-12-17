@@ -2,27 +2,22 @@ package app
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"errors"
 
 	"github.com/envcrypts/envcrypt-cli/internal/config"
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
-	"github.com/google/uuid"
-	"github.com/spf13/viper"
 )
 
 func (app *App) CreateProject(ctx context.Context, projectName string) error {
-	email := viper.GetString("user.email")
-	if email == "" {
-		return errors.New("no user email found")
+	uid, userPriv, err := currentUserKey()
+	if err != nil {
+		return err
 	}
 
-	userReq := config.UserKeyRequestBody{
-		Email: email,
-	}
-
-	var userResp config.UserKeyResponseBody
-	if err := app.HttpClient.Do(ctx, "POST", "/users/search", userReq, &userResp, false); err != nil {
+	privateKey, err := ecdh.X25519().NewPrivateKey(userPriv)
+	if err != nil {
 		return err
 	}
 
@@ -31,14 +26,14 @@ func (app *App) CreateProject(ctx context.Context, projectName string) error {
 		return err
 	}
 
-	wrappedKey, err := cryptoutils.WrapPRKForUser(prk, userResp.PublicKey)
+	wrappedKey, err := cryptoutils.WrapPRKForUser(prk, privateKey.PublicKey().Bytes())
 	if err != nil {
 		return err
 	}
 
 	projectReq := config.ProjectCreateRequest{
 		Name:               projectName,
-		UserId:             userResp.UserId,
+		UserId:             uid,
 		WrappedPRK:         wrappedKey.WrappedPRK,
 		WrapNonce:          wrappedKey.WrapNonce,
 		EphemeralPublicKey: wrappedKey.WrapEphemeralPub,
@@ -53,12 +48,7 @@ func (app *App) CreateProject(ctx context.Context, projectName string) error {
 }
 
 func (app *App) ListProjects(ctx context.Context) (*config.ListProjectResponse, error) {
-	userId := viper.GetString("user.id")
-	if userId == "" {
-		return nil, errors.New("no user id found")
-	}
-
-	uid, err := uuid.Parse(userId)
+	_, uid, err := currentUser()
 	if err != nil {
 		return nil, err
 	}
@@ -76,15 +66,9 @@ func (app *App) ListProjects(ctx context.Context) (*config.ListProjectResponse, 
 }
 
 func (app *App) DeleteProject(ctx context.Context, projectName string) error {
-	email, userId := viper.GetString("user.email"), viper.GetString("user.id")
-
-	uid, err := uuid.Parse(userId)
+	_, uid, err := currentUser()
 	if err != nil {
 		return err
-	}
-
-	if email == "" || uid == uuid.Nil {
-		return errors.New("user not authenticated")
 	}
 
 	deleteReq := config.ProjectDeleteRequest{
@@ -100,30 +84,20 @@ func (app *App) DeleteProject(ctx context.Context, projectName string) error {
 	return nil
 }
 
-func (app *App) RotatePRK(ctx context.Context, projectID string) (int32, error) {
-	userEmail, userId := viper.GetString("user.email"), viper.GetString("user.id")
-	if userEmail == "" || userId == "" {
-		return 0, errors.New("user not authenticated")
-	}
-
-	uid, err := uuid.Parse(userId)
+func (app *App) RotatePRK(ctx context.Context, projectName string) (int32, error) {
+	uid, userPriv, err := currentUserKey()
 	if err != nil {
 		return 0, err
 	}
 
-	projID, err := uuid.Parse(projectID)
+	project, _, err := app.openProject(ctx, "/projects/keys", projectName)
 	if err != nil {
 		return 0, err
-	}
-
-	userPriv, err := cryptoutils.LoadPrivateKey(userEmail)
-	if err != nil {
-		return 0, errors.New("could not load private key")
 	}
 
 	// Step 1: Init
 	initReq := config.RotateInitRequest{
-		ProjectID: projID,
+		ProjectID: project.ProjectId,
 		UserID:    uid,
 	}
 
@@ -178,6 +152,21 @@ func (app *App) RotatePRK(ctx context.Context, projectID string) (int32, error) 
 		}
 	}
 
+	newServiceRolePRKs := make([]config.ServiceRoleWrappedKey, len(initResp.ServiceRolePublicKeys))
+	for i, role := range initResp.ServiceRolePublicKeys {
+		wrapped, err := cryptoutils.WrapPRKForUser(newPRK, role.PublicKey)
+		if err != nil {
+			return 0, errors.New("could not wrap new PRK for service role")
+		}
+
+		newServiceRolePRKs[i] = config.ServiceRoleWrappedKey{
+			ServiceRoleID:      role.ServiceRoleID,
+			WrappedPRK:         wrapped.WrappedPRK,
+			WrapNonce:          wrapped.WrapNonce,
+			EphemeralPublicKey: wrapped.WrapEphemeralPub,
+		}
+	}
+
 	// Re-wrap DEKs
 	newWrappedDEKs, err := cryptoutils.RewrapDEKs(oldPRK, newPRK, initResp.WrappedDEKs)
 	if err != nil {
@@ -186,11 +175,12 @@ func (app *App) RotatePRK(ctx context.Context, projectID string) (int32, error) 
 
 	// Step 3: Commit
 	commitReq := config.RotateCommitRequest{
-		ProjectID:          projID,
+		ProjectID:          project.ProjectId,
 		UserID:             uid,
 		ExpectedPRKVersion: initResp.PRKVersion,
 		NewWrappedPRKs:     newWrappedPRKs,
 		NewWrappedDEKs:     newWrappedDEKs,
+		NewServiceRolePRKs: newServiceRolePRKs,
 	}
 
 	var commitResp config.RotateCommitResponse

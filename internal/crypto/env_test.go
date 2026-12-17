@@ -1,6 +1,7 @@
 package cryptoutils
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,10 +24,48 @@ func TestEnvUtils(t *testing.T) {
 		env := map[string]string{"KEY1": "VAL1", "KEY2": "VAL2"}
 		encoded, err := EncodeEnv(env)
 		require.NoError(t, err)
-		assert.Contains(t, string(encoded), "KEY2=\"VAL2\"")
+		assert.Equal(t, "KEY1=\"VAL1\"\nKEY2=\"VAL2\"\n", string(encoded))
 
-		normalized := NormalizeEnv(env)
-		assert.Equal(t, "KEY1=VAL1\nKEY2=VAL2\n", string(normalized))
+		values := []string{
+			"", "42", "-7", "007123", "+15551234567", "1234567890123456789012345", "pa$$w0rd$HOME", "pa$5word", "${HOME}", `a\$b`,
+			"abc #def", "#abc", " padded ", `say "hi"`, `"quoted"`, `'quoted'`, "it's", `it's "x"`, "it's $HOME", `C:\new\table`, `abc\`,
+			"a=b=c", "postgres://u:p%40ss@host:5432/db?sslmode=disable", `{"a":"$x","b":"${y}"}`, "wow!`x`", "日本語 ✓",
+			"-----BEGIN KEY-----\nMIIEow==\n-----END KEY-----\n", "line1\r\nline2", "line1\n$HOME 'x'",
+		}
+		want := make(map[string]string)
+		for i, value := range values {
+			want[fmt.Sprintf("KEY_%02d", i)] = value
+		}
+
+		encoded, err = EncodeEnv(want)
+		require.NoError(t, err)
+		parsed, err := ParseEnv(encoded)
+		require.NoError(t, err)
+		assert.Equal(t, want, parsed)
+
+		stored, err := PrepareEnvForStorage(want)
+		require.NoError(t, err)
+		parsed, err = ReadCompressedEnv(stored)
+		require.NoError(t, err)
+		assert.Equal(t, want, parsed)
+
+		_, err = EncodeEnv(map[string]string{"KEY": "it's\n\"both\""})
+		require.ErrorContains(t, err, "KEY")
+	})
+
+	t.Run("ReadOldFormat", func(t *testing.T) {
+		stored, err := CompressEnv([]byte("A=pa$5word #1\nB=\"quoted\"\nC=\n"))
+		require.NoError(t, err)
+		parsed, err := ReadCompressedEnv(stored)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"A": "pa$5word #1", "B": `"quoted"`, "C": ""}, parsed)
+
+		for _, raw := range []string{"KEY=-----BEGIN KEY-----\nMIIEow==\n-----END KEY-----\n", "KEY=[section]\na=1\nZ=2\n"} {
+			stored, err = CompressEnv([]byte(raw))
+			require.NoError(t, err)
+			_, err = ReadCompressedEnv(stored)
+			require.Error(t, err)
+		}
 	})
 
 	t.Run("Compression", func(t *testing.T) {

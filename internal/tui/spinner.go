@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -31,12 +34,6 @@ func (m spinnerModel) Init() tea.Cmd {
 
 func (m spinnerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		if msg.String() == "ctrl+c" {
-			m.quitting = true
-			m.err = ErrCancelled
-			return m, tea.Quit
-		}
 	case actionMsg:
 		m.quitting = true
 		m.err = msg.err
@@ -51,14 +48,10 @@ func (m spinnerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m spinnerModel) View() string {
 	if m.quitting {
-		elapsed := time.Since(m.started).Round(time.Millisecond)
-		if m.err != nil && m.err != ErrCancelled {
-			return fmt.Sprintf(" %s %s (%s)\n", IconCross, m.title, elapsed)
-		}
-		return fmt.Sprintf(" %s %s (%s)\n", IconCheck, m.title, elapsed)
+		return ""
 	}
 	elapsed := time.Since(m.started).Round(time.Millisecond)
-	return fmt.Sprintf("\n %s %s %s\n\n",
+	return fmt.Sprintf("%s%s %s",
 		m.spinner.View(),
 		lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(m.title),
 		StyleMuted.Render(fmt.Sprintf("(%s)", elapsed)),
@@ -68,53 +61,36 @@ func (m spinnerModel) View() string {
 // RunActionWithSpinner executes an action with a spinner in interactive mode,
 // a static progress line in plain mode, or silently in JSON mode.
 func RunActionWithSpinner(title string, action func() error) error {
-	switch currentMode {
-	case ModeJSON:
-		// JSON mode: run silently, report nothing (caller handles output)
+	if currentMode == ModeJSON || isQuiet {
 		return action()
-
-	case ModePlain:
-		// Plain mode: static progress line with elapsed time
-		start := time.Now()
-		fmt.Printf("%s ⏳ %s...\n", PlainTimestamp(), title)
-		err := action()
-		elapsed := time.Since(start).Round(time.Millisecond)
-		if err != nil {
-			fmt.Printf("%s %s %s (%s)\n", PlainTimestamp(), PlainIconCross, title, elapsed)
-		} else {
-			fmt.Printf("%s %s %s (%s)\n", PlainTimestamp(), PlainIconCheck, title, elapsed)
-		}
-		return err
-
-	default:
-		// Interactive mode: animated spinner with elapsed time
-		if !IsInteractive() {
-			// Fallback to plain if stdin is not a TTY
-			start := time.Now()
-			fmt.Printf("⏳ %s...\n", title)
-			err := action()
-			elapsed := time.Since(start).Round(time.Millisecond)
-			if err != nil {
-				fmt.Printf("%s %s (%s)\n", PlainIconCross, title, elapsed)
-			} else {
-				fmt.Printf("%s %s (%s)\n", PlainIconCheck, title, elapsed)
-			}
-			return err
-		}
-
-		s := spinner.New()
-		s.Spinner = spinner.Dot
-		s.Style = StylePrimary
-
-		m := spinnerModel{spinner: s, title: title, action: action, started: time.Now()}
-		p := tea.NewProgram(m)
-		result, err := p.Run()
-		if err != nil {
-			return err
-		}
-		if final, ok := result.(spinnerModel); ok {
-			return final.err
-		}
-		return nil
 	}
+
+	title = strings.TrimSuffix(title, "...")
+	started := time.Now()
+
+	if !IsInteractive() {
+		printLine(IconWait, title+"...")
+		err := action()
+		icon := IconCheck
+		if err != nil {
+			icon = IconCross
+		}
+		printLine(icon, fmt.Sprintf("%s (%s)", title, time.Since(started).Round(time.Millisecond)))
+		return err
+	}
+
+	s := spinner.New()
+	s.Spinner = spinner.Dot
+	s.Style = StylePrimary
+
+	m := spinnerModel{spinner: s, title: title + "...", action: action, err: ErrCancelled, started: started}
+	p := tea.NewProgram(m, tea.WithInput(nil), tea.WithOutput(os.Stderr))
+	result, err := p.Run()
+	if err != nil && !errors.Is(err, tea.ErrInterrupted) {
+		return err
+	}
+	if final, ok := result.(spinnerModel); ok && final.err != ErrCancelled {
+		return final.err
+	}
+	return Cancelled()
 }

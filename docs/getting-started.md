@@ -6,10 +6,16 @@ Welcome to EnvCrypt CLI! This guide will help you install the CLI, create an acc
 
 ### Automated Install (Recommended)
 
-Run the following command to install the latest version:
+Run the following command to install the latest version. The installer verifies the download against the release's checksums.
 
 ```bash
 curl -fsSL https://envcrypt.vijayvenkatj.in/install.sh | bash
+```
+
+To install a specific version, pass its tag:
+
+```bash
+curl -fsSL https://envcrypt.vijayvenkatj.in/install.sh | bash -s -- v1.9.1
 ```
 
 ### Prebuilt Binaries
@@ -18,24 +24,36 @@ Download the latest release for your platform from the [Releases](https://github
 
 ### Building From Source
 
-Requires Go 1.22+:
+Requires Go 1.24+:
 
 ```bash
-go install github.com/envcrypts/envcrypt-cli@latest
+git clone https://github.com/envcrypts/envcrypt-cli.git
+cd envcrypt-cli
+go build -o envcrypt .
 ```
 
-Ensure your `$GOPATH/bin` is in your system `$PATH`.
+Move the `envcrypt` binary to a directory in your system `$PATH`.
 
 ## 2. Account Setup
 
 To use EnvCrypt, you need to register an account. This generates a local X25519 keypair and securely stores the private key in your OS keyring.
 
 ```bash
-# Register a new account
+# Register a new account, this also logs you in
 envcrypt register
 
-# Log in to your account
+# Log in on another machine
 envcrypt login
+```
+
+`register` prints a **recovery key** once. Store it somewhere safe: it is the only way back into your account if you forget your password (`envcrypt recover`).
+
+### Self-Hosted Servers
+
+`register` and `login` ask for a custom backend URL and remember it. In scripts and CI, set it with an environment variable instead:
+
+```bash
+export ENVCRYPT_API_BASE_URL=https://envcrypt.example.com
 ```
 
 ## 3. Create a Project

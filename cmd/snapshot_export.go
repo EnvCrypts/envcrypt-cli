@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 	"github.com/spf13/cobra"
@@ -26,25 +27,11 @@ Examples:
 		}
 
 		if projectName == "" {
-			projectsResp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project to export", true)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-
-			var adminProjects []string
-			for _, p := range projectsResp.Projects {
-				if p.Role == "admin" {
-					adminProjects = append(adminProjects, p.Name)
-				}
-			}
-			if len(adminProjects) == 0 {
-				return tui.Error("no projects found where you have 'admin' access", nil)
-			}
-
-			projectName, err = tui.RunPicker("Select a project to export", adminProjects)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project to select a project")
-			}
+			projectName = picked
 		}
 
 		filename := snapshotExportFilename
@@ -59,6 +46,12 @@ Examples:
 			filename = vals[0]
 		}
 
+		if fileExists(filename) && tui.IsInteractive() {
+			if err := tui.ConfirmDangerousAction(fmt.Sprintf("Overwrite %q?", filename), "yes"); err != nil {
+				return err
+			}
+		}
+
 		var absPath string
 		err := tui.RunActionWithSpinner("Exporting snapshot...", func() error {
 			var exportErr error
@@ -67,7 +60,7 @@ Examples:
 		})
 
 		if err != nil {
-			return tui.Error("Failed to export snapshot", err)
+			return tui.Error("failed to export snapshot", err)
 		}
 
 		tui.Success("Snapshot exported successfully to " + absPath)

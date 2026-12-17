@@ -34,7 +34,7 @@ import (
 func main() {
 
 	if err := config.Load(); err != nil {
-		fmt.Println("Failed to load config:", err)
+		fmt.Fprintln(os.Stderr, "Failed to load config:", err)
 		os.Exit(1)
 	}
 
@@ -42,7 +42,6 @@ func main() {
 	if serverUrl == "" {
 		serverUrl = "http://localhost:8081"
 	}
-
 
 	a := app.NewApp(serverUrl)
 	cmd.Execute(a)

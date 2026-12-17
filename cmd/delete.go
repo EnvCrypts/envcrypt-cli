@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
@@ -33,26 +32,19 @@ Examples:
 
 		// Pick project from list if not provided
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project to delete", true)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			projectName, err = tui.RunPicker("Select a project to delete", names)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or pass [project]")
-			}
+			projectName = picked
 		}
 
-		if !tui.ConfirmDangerousAction(
+		if err := tui.ConfirmDangerousAction(
 			fmt.Sprintf("This will permanently delete project %q and all its data.", projectName),
 			projectName,
 			deleteForce,
-		) {
-			return tui.Cancelled()
+		); err != nil {
+			return err
 		}
 
 		err := tui.RunActionWithSpinner(fmt.Sprintf("Deleting project %q...", projectName), func() error {

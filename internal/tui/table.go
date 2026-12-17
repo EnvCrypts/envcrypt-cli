@@ -1,15 +1,16 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"text/tabwriter"
 
-	"github.com/charmbracelet/bubbles/table"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/lipgloss/table"
 	"github.com/envcrypts/envcrypt-cli/internal/config"
+	"golang.org/x/term"
 )
 
 // noTable is set by the --no-table global flag.
@@ -17,243 +18,130 @@ var noTable bool
 
 func SetNoTable(v bool) { noTable = v }
 
-var tableBaseStyle = lipgloss.NewStyle().
-	BorderStyle(lipgloss.NormalBorder()).
-	BorderForeground(ColorPrimary)
+func printTable(headers []string, rows [][]string) {
+	if !IsInteractive() || noTable {
+		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, strings.ToUpper(strings.Join(headers, "\t")))
+		for _, row := range rows {
+			fmt.Fprintln(w, strings.Join(row, "\t"))
+		}
+		w.Flush()
+		return
+	}
 
-type tableModel struct {
-	table table.Model
-}
-
-func (m tableModel) Init() tea.Cmd { return nil }
-
-func (m tableModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "q", "esc", "ctrl+c":
-			return m, tea.Quit
+	widths := make([]int, len(headers))
+	total := len(headers) + 1
+	for i, header := range headers {
+		widths[i] = lipgloss.Width(header) + 2
+		for _, row := range rows {
+			widths[i] = max(widths[i], lipgloss.Width(row[i])+2)
+		}
+		total += widths[i]
+	}
+	if limit, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && limit > 0 {
+		for widest := slices.Max(widths); total > limit && widest > 3; widest = slices.Max(widths) {
+			widths[slices.Index(widths, widest)]--
+			total--
 		}
 	}
-	var cmd tea.Cmd
-	m.table, cmd = m.table.Update(msg)
-	return m, cmd
-}
 
-func (m tableModel) View() string {
-	return "\n" + tableBaseStyle.Render(m.table.View()) +
-		"\n" + StyleMuted.Render("  "+TableNavHint) + "\n"
-}
-
-func styledTable(columns []table.Column, rows []table.Row) table.Model {
-	t := table.New(
-		table.WithColumns(columns),
-		table.WithRows(rows),
-		table.WithFocused(true),
-		table.WithHeight(min(len(rows)+1, 15)),
-	)
-	s := table.DefaultStyles()
-	s.Header = s.Header.
-		BorderStyle(lipgloss.NormalBorder()).
-		BorderForeground(ColorPrimary).
-		BorderBottom(true).
-		Bold(true).
-		Foreground(ColorPrimary)
-	s.Selected = s.Selected.
-		Foreground(lipgloss.Color("0")).
-		Background(ColorPrimary).
-		Bold(false)
-	t.SetStyles(s)
-	return t
-}
-
-func runTable(t table.Model) error {
-	p := tea.NewProgram(tableModel{table: t}, tea.WithOutput(os.Stdout))
-	_, err := p.Run()
-	return err
+	fmt.Println(table.New().
+		Border(lipgloss.NormalBorder()).
+		BorderStyle(StylePrimary).
+		Headers(headers...).
+		Rows(rows...).
+		StyleFunc(func(row, col int) lipgloss.Style {
+			style := lipgloss.NewStyle().Padding(0, 1).Width(widths[col])
+			if row == table.HeaderRow {
+				return style.Bold(true).Foreground(ColorPrimary)
+			}
+			if headers[col] == "Status" {
+				switch rows[row][col] {
+				case "active", "success":
+					return style.Foreground(ColorSuccess)
+				case "revoked", "failure":
+					return style.Foreground(ColorError)
+				}
+			}
+			return style
+		}))
 }
 
 func RunProjectsTable(projects []config.Project) error {
-	if len(projects) == 0 {
-		if currentMode == ModeJSON {
-			JSONData([]any{})
-			return nil
-		}
-		fmt.Println(StyleMuted.Render("No projects found."))
-		return nil
-	}
-
-	if currentMode == ModeJSON {
-		rows := make([]map[string]string, len(projects))
-		for i, p := range projects {
-			status := "active"
-			if p.IsRevoked {
-				status = "revoked"
-			}
-			rows[i] = map[string]string{"project": p.Name, "role": p.Role, "status": status}
-		}
-		data, _ := json.MarshalIndent(rows, "", "  ")
-		fmt.Println(string(data))
-		return nil
-	}
-
-	if !IsInteractive() || noTable {
-		fmt.Printf("%-24s  %-12s  %-10s\n", "PROJECT", "ROLE", "STATUS")
-		for _, p := range projects {
-			status := "active"
-			if p.IsRevoked {
-				status = "revoked"
-			}
-			fmt.Printf("%-24s  %-12s  %-10s\n", p.Name, p.Role, status)
-		}
-		return nil
-	}
-
-	rows := make([]table.Row, len(projects))
+	rows := make([][]string, len(projects))
+	objects := make([]map[string]string, len(projects))
 	for i, p := range projects {
 		status := "active"
 		if p.IsRevoked {
 			status = "revoked"
 		}
-		rows[i] = table.Row{p.Name, p.Role, status}
+		rows[i] = []string{p.Name, p.Role, status}
+		objects[i] = map[string]string{"project": p.Name, "role": p.Role, "status": status}
 	}
-	return runTable(styledTable([]table.Column{
-		{Title: "Project", Width: 24},
-		{Title: "Role", Width: 12},
-		{Title: "Status", Width: 10},
-	}, rows))
+
+	switch {
+	case currentMode == ModeJSON:
+		JSONData(objects)
+	case len(rows) == 0:
+		printMuted("No projects found.")
+	default:
+		printTable([]string{"Project", "Role", "Status"}, rows)
+	}
+	return nil
 }
 
 func RunServiceRolesTable(roles []config.ServiceRole) error {
-	if len(roles) == 0 {
-		if currentMode == ModeJSON {
-			JSONData([]any{})
-			return nil
-		}
-		fmt.Println(StyleMuted.Render("No service roles found."))
-		return nil
-	}
-
-	if currentMode == ModeJSON {
-		rows := make([]map[string]string, len(roles))
-		for i, r := range roles {
-			rows[i] = map[string]string{"name": r.Name, "repo_principal": r.RepoPrincipal}
-		}
-		data, _ := json.MarshalIndent(rows, "", "  ")
-		fmt.Println(string(data))
-		return nil
-	}
-
-	if !IsInteractive() || noTable {
-		fmt.Printf("%-24s  %-40s\n", "NAME", "REPO PRINCIPAL")
-		for _, r := range roles {
-			fmt.Printf("%-24s  %-40s\n", r.Name, r.RepoPrincipal)
-		}
-		return nil
-	}
-
-	rows := make([]table.Row, len(roles))
+	rows := make([][]string, len(roles))
+	objects := make([]map[string]string, len(roles))
 	for i, r := range roles {
-		rows[i] = table.Row{r.Name, r.RepoPrincipal}
+		rows[i] = []string{r.Name, r.RepoPrincipal}
+		objects[i] = map[string]string{"name": r.Name, "repo_principal": r.RepoPrincipal}
 	}
-	return runTable(styledTable([]table.Column{
-		{Title: "Name", Width: 24},
-		{Title: "Repo Principal", Width: 40},
-	}, rows))
+
+	switch {
+	case currentMode == ModeJSON:
+		JSONData(objects)
+	case len(rows) == 0:
+		printMuted("No service roles found.")
+	default:
+		printTable([]string{"Name", "Repo Principal"}, rows)
+	}
+	return nil
 }
 
 func RunAuditTable(logs []config.AuditEntry, total int) error {
 	if currentMode == ModeJSON {
-		if len(logs) == 0 {
-			JSONData([]any{})
-		} else {
-			data, _ := json.MarshalIndent(logs, "", "  ")
-			fmt.Println(string(data))
-		}
+		JSONData(append([]config.AuditEntry{}, logs...))
 		return nil
 	}
-
-	if !IsInteractive() || noTable {
-		if len(logs) == 0 {
-			fmt.Println("No audit logs found.")
-			return nil
-		}
-		fmt.Printf("%-15s  %-20s  %-16s  %-8s  %-10s\n", "TIME", "ACTOR", "ACTION", "STATUS", "ENV")
-		for _, row := range logs {
-			timestamp := row.CreatedAt.Local().Format("Jan 02 15:04")
-			env := "-"
-			if row.Environment != nil && *row.Environment != "" {
-				env = *row.Environment
-			}
-
-			fmt.Printf("%-15s  %-20s  %-16s  %-8s  %-10s\n", timestamp, Truncate(row.ActorEmail, 20), row.Action, row.Status, env)
-
-			if strings.ToLower(row.Status) != "success" && row.ErrorMessage != "" {
-				fmt.Printf("   └── Error: %s\n", row.ErrorMessage)
-			}
-		}
-
-		fmt.Printf("\nShowing %d of %d total logs\n", len(logs), total)
-		return nil
-	}
-
 	if len(logs) == 0 {
-		emptyMsg := StyleMuted.Render("No audit logs found for this project.")
-		fmt.Printf("\n  %s\n\n", emptyMsg)
+		printMuted("No audit logs found.")
 		return nil
 	}
 
-	rows := make([]table.Row, len(logs))
-	for i, row := range logs {
-		timestamp := row.CreatedAt.Local().Format("Jan 02 15:04")
-		env := "-"
-		if row.Environment != nil && *row.Environment != "" {
-			env = *row.Environment
-		}
+	headers := []string{"Time", "Actor", "Action", "Env", "Status"}
+	hasDetails := slices.ContainsFunc(logs, func(l config.AuditEntry) bool { return l.ErrorMessage != "" })
+	if hasDetails {
+		headers = append(headers, "Details")
+	}
 
-		actor := row.ActorEmail
+	rows := make([][]string, len(logs))
+	for i, l := range logs {
+		actor := l.ActorEmail
 		if actor == "" {
 			actor = "System"
 		}
-
-		status := row.Status
-		if strings.ToLower(row.Status) != "success" {
-			if row.ErrorMessage != "" {
-				errMsg := row.ErrorMessage
-				if len(errMsg) > 15 {
-					errMsg = errMsg[:12] + "..."
-				}
-				status = fmt.Sprintf("failed (%s)", errMsg)
-			}
+		env := "-"
+		if l.Environment != nil && *l.Environment != "" {
+			env = *l.Environment
 		}
-
-		rows[i] = table.Row{
-			timestamp,
-			Truncate(actor, 18),
-			row.Action,
-			env,
-			Truncate(status, 22),
+		rows[i] = []string{l.CreatedAt.Local().Format("Jan 02 15:04"), actor, l.Action, env, l.Status}
+		if hasDetails {
+			rows[i] = append(rows[i], strings.Join(strings.Fields(l.ErrorMessage), " "))
 		}
 	}
 
-	err := runTable(styledTable([]table.Column{
-		{Title: "Time", Width: 14},
-		{Title: "Actor", Width: 18},
-		{Title: "Action", Width: 18},
-		{Title: "Env", Width: 8},
-		{Title: "Status", Width: 22},
-	}, rows))
-
-	if err == nil {
-		fmt.Printf("\n  %s\n", StyleMuted.Render(fmt.Sprintf("Showing %d of %d total logs", len(logs), total)))
-	}
-
-	return err
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	printTable(headers, rows)
+	printMuted(fmt.Sprintf("Showing %d of %d", len(logs), total))
+	return nil
 }

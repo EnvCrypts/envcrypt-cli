@@ -3,9 +3,12 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 	"golang.org/x/term"
 )
 
@@ -18,56 +21,29 @@ const (
 	ModeJSON
 )
 
-// TermLevel describes the terminal's capability.
-type TermLevel int
-
-const (
-	TermFull    TermLevel = iota // Full TTY: colors, cursor control, animations
-	TermLimited                  // Limited TTY: colors but no animations (e.g. TERM=dumb)
-	TermNone                     // Non-TTY: pipes, CI, scripts
-)
-
 // Package-level state, initialised by InitOutput.
 var (
-	currentMode  OutputMode = ModeInteractive
-	currentLevel TermLevel  = TermFull
-	isQuiet      bool
-	colorEnabled bool = true
+	currentMode OutputMode = ModeInteractive
+	isQuiet     bool
 )
 
-// DetectTermLevel inspects stdout to determine terminal capabilities.
-func DetectTermLevel() TermLevel {
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
-		return TermNone
-	}
-	if t := os.Getenv("TERM"); t == "dumb" {
-		return TermLimited
-	}
-	return TermFull
+func init() {
+	InitOutput(false, false, false)
 }
 
 // InitOutput configures the global output mode. Call once from root PersistentPreRun.
 func InitOutput(jsonMode, noColor, quiet bool) {
-	currentLevel = DetectTermLevel()
-
 	switch {
 	case jsonMode:
 		currentMode = ModeJSON
-		colorEnabled = false
-	case currentLevel == TermNone:
+	case !term.IsTerminal(int(os.Stdout.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) || os.Getenv("TERM") == "dumb":
 		currentMode = ModePlain
-		colorEnabled = false
-	case currentLevel == TermLimited:
-		currentMode = ModePlain
-		colorEnabled = !noColor
 	default:
 		currentMode = ModeInteractive
-		colorEnabled = !noColor
 	}
 
-	// NO_COLOR convention (https://no-color.org)
-	if os.Getenv("NO_COLOR") != "" {
-		colorEnabled = false
+	if currentMode != ModeInteractive || noColor || os.Getenv("NO_COLOR") != "" {
+		lipgloss.SetColorProfile(termenv.Ascii)
 	}
 
 	isQuiet = quiet
@@ -76,23 +52,16 @@ func InitOutput(jsonMode, noColor, quiet bool) {
 // Mode returns the active output mode.
 func Mode() OutputMode { return currentMode }
 
-// IsQuiet returns whether --quiet is active.
-func IsQuiet() bool { return isQuiet }
-
-// ColorEnabled returns whether ANSI color output is allowed.
-func ColorEnabled() bool { return colorEnabled }
-
 // --- JSON helpers ---
 
-// JSONMessage emits a single structured JSON object to stdout.
-func JSONMessage(level string, msg string) {
+func JSONMessage(w io.Writer, level string, msg string) {
 	obj := map[string]any{
 		"level":   level,
 		"message": msg,
 		"time":    time.Now().Format(time.RFC3339),
 	}
 	data, _ := json.Marshal(obj)
-	fmt.Fprintln(os.Stdout, string(data))
+	fmt.Fprintln(w, string(data))
 }
 
 // JSONData emits arbitrary structured data as JSON to stdout.

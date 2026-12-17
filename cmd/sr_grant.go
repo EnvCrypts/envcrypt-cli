@@ -1,9 +1,7 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
-	"strings"
 
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 	"github.com/spf13/cobra"
@@ -16,7 +14,7 @@ var serviceRoleGrantCmd = &cobra.Command{
 
 Examples:
   envcrypt service-role grant \
-    --service-role sp-billing-backend \
+    --service-role repo:acme/billing-backend:ref:refs/heads/main \
     --project billing-service \
     --env prod
   envcrypt service-role grant`,
@@ -29,42 +27,20 @@ Examples:
 
 		// Prompt for service role if not provided
 		if roleName == "" {
-			defPrincipal, _, _, _ := DetectGitContext()
-			vals, err := tui.RunForm([]tui.FormField{
-				{Label: "Service Role Principal", Required: true},
-			}, []string{defPrincipal})
+			picked, err := pickServiceRole(cmd)
 			if err != nil {
-				return handlePromptError(err, "service role principal is required in non-interactive mode", "Use --principal to provide the repo principal")
+				return err
 			}
-			roleName = vals[0]
-		}
-
-		if roleName == "" {
-			return tui.Error("service-role is required (could not auto-detect)", nil)
+			roleName = picked
 		}
 
 		// Pick project from admin-only list if not provided
 		if project == "" {
-			projectsResp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project (admin only)", true)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-
-			var adminNames []string
-			for _, p := range projectsResp.Projects {
-				if strings.EqualFold(p.Role, "admin") {
-					adminNames = append(adminNames, p.Name)
-				}
-			}
-
-			if len(adminNames) == 0 {
-				return tui.Error("no admin projects found", nil)
-			}
-
-			project, err = tui.RunPicker("Select a project (admin only)", adminNames)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project to select a project")
-			}
+			project = picked
 		}
 
 		// Pick env if not provided
@@ -86,7 +62,7 @@ Examples:
 }
 
 func init() {
-	serviceRoleGrantCmd.Flags().String("service-role", "", "Service role name")
+	serviceRoleGrantCmd.Flags().String("service-role", "", "Service role principal (e.g. repo:acme/backend:ref:refs/heads/main)")
 	serviceRoleGrantCmd.Flags().String("project", "", "Project name")
 	serviceRoleGrantCmd.Flags().String("env", "", "Environment name")
 	serviceRoleCmd.AddCommand(serviceRoleGrantCmd)

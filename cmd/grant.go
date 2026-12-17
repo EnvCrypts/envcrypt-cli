@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
@@ -31,18 +30,11 @@ Examples:
 		}
 
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project to grant access on", true)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			projectName, err = tui.RunPicker("Select a project to grant access on", names)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or pass [project]")
-			}
+			projectName = picked
 		}
 
 		if grantEmail == "" {
@@ -59,7 +51,10 @@ Examples:
 			return tui.Error("email is required", nil)
 		}
 
-		if err := Application.GiveAccess(cmd.Context(), projectName, grantEmail); err != nil {
+		err := tui.RunActionWithSpinner(fmt.Sprintf("Granting %s access to %q...", grantEmail, projectName), func() error {
+			return Application.GiveAccess(cmd.Context(), projectName, grantEmail)
+		})
+		if err != nil {
 			return tui.Error("failed to grant access", err)
 		}
 

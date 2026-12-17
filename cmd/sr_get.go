@@ -6,12 +6,12 @@ import (
 )
 
 var serviceRoleGetCmd = &cobra.Command{
-	Use:   "get <repo_identifier>",
+	Use:   "get [principal]",
 	Short: "Show one service role",
 	Long: `Show details of a specific service role.
 
 Examples:
-  envcrypt service-role get github:acme/backend:ref:refs/heads/main
+  envcrypt service-role get repo:acme/backend:ref:refs/heads/main
   envcrypt service-role get`,
 	Args:         cobra.MaximumNArgs(1),
 	SilenceUsage: true,
@@ -23,15 +23,11 @@ Examples:
 		}
 
 		if repoPrincipal == "" {
-			if !tui.IsInteractive() {
-				return tui.Error("service role principal is required in non-interactive mode", nil, "Use --principal or pass the principal as an argument")
+			picked, err := pickServiceRole(cmd)
+			if err != nil {
+				return err
 			}
-			defPrincipal, _, _, _ := DetectGitContext()
-			repoPrincipal = tui.PromptWithDefault("Service Role Principal", defPrincipal)
-		}
-
-		if repoPrincipal == "" {
-			return tui.Error("service role principal is required", nil)
+			repoPrincipal = picked
 		}
 
 		role, err := Application.GetServiceRole(cmd.Context(), repoPrincipal)

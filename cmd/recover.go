@@ -3,11 +3,13 @@ package cmd
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/envcrypts/envcrypt-cli/internal/config"
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var recoverCmd = &cobra.Command{
@@ -27,9 +29,9 @@ Examples:
 		if email == "" {
 			vals, err := tui.RunForm([]tui.FormField{
 				{Label: "Email", Required: true, Validate: tui.ValidateEmail},
-			}, []string{""})
+			}, []string{viper.GetString("user.email")})
 			if err != nil {
-				return handlePromptError(err, "email is required in non-interactive mode", "Provide an email address to recover")
+				return handlePromptError(err, "email is required in non-interactive mode", "Use --email to provide the address to recover")
 			}
 			if len(vals) == 0 {
 				return tui.Cancelled()
@@ -62,7 +64,7 @@ Examples:
 		if len(vals) == 0 {
 			return tui.Cancelled()
 		}
-		recoveryKey := vals[0]
+		recoveryKey := strings.TrimSpace(vals[0])
 
 		encryptedKeyParams := &config.EncryptedPrivateKey{
 			EncryptedUserPrivateKey: initResp.RecoveryPrivateKey,
@@ -72,14 +74,12 @@ Examples:
 
 		privateKeyPlain, err := cryptoutils.DecryptPrivateKey(encryptedKeyParams, recoveryKey, &config.DefaultArgon2Params)
 		if err != nil {
-			return tui.Error("Invalid recovery key", err)
+			return tui.Error("Invalid recovery key", nil, "Check that you copied all 64 characters")
 		}
 
 		tui.Success("Recovery key accepted!")
 
-		vals, err = tui.RunForm([]tui.FormField{
-			{Label: "New Password", Secret: true, Required: true},
-		}, []string{""})
+		vals, err = tui.RunForm(tui.PasswordFields("New Password"), nil)
 		if err != nil {
 			return handlePromptError(err, "password is required in non-interactive mode", "Run in an interactive terminal to enter a new password")
 		}
@@ -89,13 +89,14 @@ Examples:
 		newPassword := vals[0]
 
 		err = tui.RunActionWithSpinner("Finalizing recovery...", func() error {
-			return Application.RecoverComplete(context.Background(), collectedEmail, newPassword, privateKeyPlain)
+			return Application.RecoverComplete(context.Background(), collectedEmail, newPassword, privateKeyPlain, initResp)
 		})
 		if err != nil {
 			return tui.Error("Failed to complete recovery", err)
 		}
 
 		tui.Success("Account recovered and password updated successfully!")
+		tui.Info("Next: run 'envcrypt login' to sign in with your new password.")
 		return nil
 	},
 }

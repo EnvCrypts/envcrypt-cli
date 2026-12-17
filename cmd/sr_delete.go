@@ -10,12 +10,12 @@ import (
 var srDeleteForce bool
 
 var serviceRoleDeleteCmd = &cobra.Command{
-	Use:   "delete <name>",
-	Short: "Delete a service role (rare)",
+	Use:   "delete [principal]",
+	Short: "Delete a service role",
 	Long: `Delete a service role and revoke all of its access.
 
 Examples:
-  envcrypt service-role delete github:acme/backend:ref:refs/heads/main
+  envcrypt service-role delete repo:acme/backend:ref:refs/heads/main
   envcrypt service-role delete --force`,
 	Args:         cobra.MaximumNArgs(1),
 	SilenceUsage: true,
@@ -26,15 +26,11 @@ Examples:
 		}
 
 		if repoPrincipal == "" {
-			if !tui.IsInteractive() {
-				return tui.Error("service role principal is required in non-interactive mode", nil, "Use --principal or pass the principal as an argument")
+			picked, err := pickServiceRole(cmd)
+			if err != nil {
+				return err
 			}
-			defPrincipal, _, _, _ := DetectGitContext()
-			repoPrincipal = tui.PromptWithDefault("Service Role Principal", defPrincipal)
-		}
-
-		if repoPrincipal == "" {
-			return tui.Error("service role principal is required", nil)
+			repoPrincipal = picked
 		}
 
 		role, err := Application.GetServiceRole(cmd.Context(), repoPrincipal)
@@ -42,12 +38,12 @@ Examples:
 			return tui.Error("failed to fetch service role", err)
 		}
 
-		if !tui.ConfirmDangerousAction(
+		if err := tui.ConfirmDangerousAction(
 			fmt.Sprintf("Are you sure you want to delete service role %q?", role.Name),
 			role.Name,
 			srDeleteForce,
-		) {
-			return tui.Cancelled()
+		); err != nil {
+			return err
 		}
 
 		if err := Application.DeleteServiceRole(cmd.Context(), role.ID); err != nil {

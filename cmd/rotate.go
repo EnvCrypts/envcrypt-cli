@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -34,66 +34,30 @@ Examples:
 			projectName = args[0]
 		}
 
-		projectsResp, err := Application.ListProjects(context.Background())
-		if err != nil {
-			return tui.Error("failed to fetch projects", err)
-		}
-
-		// Filter list to admin projects only
-		var adminProjects []string
-		var projectID string
-
-		for _, p := range projectsResp.Projects {
-			if p.Role == "admin" {
-				adminProjects = append(adminProjects, p.Name)
-				if p.Name == projectName {
-					projectID = p.Id.String()
-				}
-			}
-		}
-
 		// Pick project from list if not provided
 		if projectName == "" {
-			if len(adminProjects) == 0 {
-				return tui.Error("no projects found where you have 'admin' access", nil)
-			}
-			projectName, err = tui.RunPicker("Select a project to rotate its PRK", adminProjects)
+			picked, err := pickProject(cmd, "Select a project to rotate its PRK", true)
 			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project to select a project")
+				return err
 			}
-			for _, p := range projectsResp.Projects {
-				if p.Name == projectName {
-					projectID = p.Id.String()
-				}
-			}
+			projectName = picked
 		}
 
-		if projectID == "" {
-			return tui.Error(fmt.Sprintf("you do not have admin access to project '%s' or it does not exist", projectName), nil)
-		}
-
-		if !tui.ConfirmDangerousAction(fmt.Sprintf("Rotate PRK for project %q?", projectName), "yes", rotateForce) {
-			return tui.Cancelled()
+		if err := tui.ConfirmDangerousAction(fmt.Sprintf("Rotate PRK for project %q?", projectName), "yes", rotateForce); err != nil {
+			return err
 		}
 
 		var newVersion int32
 
-		err = tui.RunActionWithSpinner(fmt.Sprintf("Rotating PRK for project %q...", projectName), func() error {
-			ver, rotateErr := Application.RotatePRK(context.Background(), projectID)
-			if rotateErr != nil {
-				if httpErr, ok := rotateErr.(*client.HTTPError); ok && httpErr.Status == http.StatusConflict {
-					tui.Warn("PRK version changed during rotation. Retrying automatically...")
-					ver, rotateErr = Application.RotatePRK(context.Background(), projectID)
-					if rotateErr != nil {
-						return rotateErr
-					}
-					newVersion = ver
-					return nil
-				}
-				return rotateErr
+		err := tui.RunActionWithSpinner(fmt.Sprintf("Rotating PRK for project %q...", projectName), func() error {
+			var rotateErr error
+			newVersion, rotateErr = Application.RotatePRK(cmd.Context(), projectName)
+
+			var httpErr *client.HTTPError
+			if errors.As(rotateErr, &httpErr) && httpErr.Status == http.StatusConflict {
+				newVersion, rotateErr = Application.RotatePRK(cmd.Context(), projectName)
 			}
-			newVersion = ver
-			return nil
+			return rotateErr
 		})
 
 		if err != nil {

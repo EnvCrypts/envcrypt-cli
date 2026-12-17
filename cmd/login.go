@@ -2,10 +2,10 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var loginCmd = &cobra.Command{
@@ -19,39 +19,19 @@ Examples:
 	SilenceUsage: true,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
-		var fields []tui.FormField
-		var prefills []string
-
 		if email == "" {
-			fields = []tui.FormField{
-				{Label: "Email", Required: true, Validate: tui.ValidateEmail},
-				{Label: "Password", Secret: true, Required: true},
-				{Label: "Custom Backend URL (leave blank for default)", Required: false, Validate: tui.ValidateBackendURL},
-			}
-			prefills = []string{"", "", ""}
-		} else {
-			fields = []tui.FormField{
-				{Label: fmt.Sprintf("Password for %s", email), Secret: true, Required: true},
-				{Label: "Custom Backend URL (leave blank for default)", Required: false, Validate: tui.ValidateBackendURL},
-			}
-			prefills = []string{"", ""}
+			email = viper.GetString("user.email")
 		}
 
-		vals, err := tui.RunForm(fields, prefills)
+		vals, err := tui.RunForm([]tui.FormField{
+			{Label: "Email", Required: true, Validate: tui.ValidateEmail},
+			{Label: "Password", Secret: true, Required: true},
+			backendField(),
+		}, []string{email})
 		if err != nil {
 			return handlePromptError(err, "login requires interactive input", "Run in an interactive terminal to enter credentials")
 		}
-
-		var collectedEmail, password, backendURL string
-		if email == "" {
-			collectedEmail = vals[0]
-			password = vals[1]
-			backendURL = vals[2]
-		} else {
-			collectedEmail = email
-			password = vals[0]
-			backendURL = vals[1]
-		}
+		collectedEmail, password, backendURL := vals[0], vals[1], vals[2]
 
 		if err := applyBackendURL(backendURL); err != nil {
 			return err

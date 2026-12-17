@@ -23,7 +23,7 @@ func TestProjectCrypto(t *testing.T) {
 		_, err = X25519SharedSecret(alice.PrivateKey[:31], bob.PublicKey)
 		require.Error(t, err)
 
-		wrapKey, err := DeriveWrapKey(secretAlice)
+		wrapKey, err := DeriveWrapKey(secretAlice, prkWrapInfo)
 		require.NoError(t, err)
 		assert.Len(t, wrapKey, 32)
 
@@ -35,6 +35,12 @@ func TestProjectCrypto(t *testing.T) {
 		unwrappedPRK, err := UnwrapPRK(wrapped, alice.PrivateKey)
 		require.NoError(t, err)
 		assert.Equal(t, prk, unwrappedPRK)
+
+		_, err = UnwrapRecoverySession(wrapped, alice.PrivateKey)
+		require.Error(t, err)
+
+		_, err = UnwrapPRK(&WrappedKey{WrapEphemeralPub: bob.PublicKey}, alice.PrivateKey)
+		require.Error(t, err)
 	})
 
 	t.Run("EnvEncryption", func(t *testing.T) {

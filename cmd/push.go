@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"path"
 
 	cryptoutils "github.com/envcrypts/envcrypt-cli/internal/crypto"
 	"github.com/envcrypts/envcrypt-cli/internal/tui"
@@ -38,24 +36,11 @@ Examples:
 
 		// Pick project from list if not provided
 		if projectName == "" {
-			resp, err := Application.ListProjects(context.Background())
+			picked, err := pickProject(cmd, "Select a project to push to", false)
 			if err != nil {
-				return tui.Error("failed to fetch projects", err)
+				return err
 			}
-			names := make([]string, len(resp.Projects))
-			for i, p := range resp.Projects {
-				names[i] = p.Name
-			}
-			defaultProject := ""
-			repo, errGit := getRepoFromGit()
-			if errGit == nil && repo != "" {
-				defaultProject = path.Base(repo)
-			}
-
-			projectName, err = tui.RunPickerWithDefault("Select a project to push to", names, defaultProject)
-			if err != nil {
-				return handlePromptError(err, "project is required in non-interactive mode", "Use --project or pass [project]")
-			}
+			projectName = picked
 		}
 
 		// Pick env if not provided via flag
@@ -93,17 +78,20 @@ Examples:
 
 		tui.PrintEnvSummary(envMap)
 
+		var version int32
 		err = tui.RunActionWithSpinner(
 			fmt.Sprintf("Uploading to %s/%s...", projectName, envName),
 			func() error {
-				return Application.PushEnv(cmd.Context(), projectName, envName, envMap)
+				var e error
+				version, e = Application.PushEnv(cmd.Context(), projectName, envName, envMap)
+				return e
 			},
 		)
 		if err != nil {
 			return tui.Error("failed to upload environment variables", err)
 		}
 
-		tui.Success(fmt.Sprintf("Uploaded environment variables to %s/%s", projectName, envName))
+		tui.Success(fmt.Sprintf("Uploaded environment variables to %s/%s%s", projectName, envName, versionSuffix(version)))
 		tui.Info("Next: run 'envcrypt pull' or 'envcrypt run' to use them.")
 		return nil
 	},
